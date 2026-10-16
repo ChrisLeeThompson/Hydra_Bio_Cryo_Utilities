@@ -6,13 +6,34 @@ Cryo Prep workflows on Hydra Bio systems (``prepare()`` /
 
 1. Verify the sputter coater is installed (else fail early with
    :class:`ActivityResult.EXCEPTION`).
-2. Home the sputter coater if not already homed (uninterruptible).
-3. Set ion species (plasma gas).
-4. Turn on the ion beam.
-5. Set ion beam high voltage to the sputter coat HV (12 kV).
-6. Set ion beam current and sputter coater current to matching values.
-7. Run the sputter (uninterruptible; capped in simulation mode).
-8. Run the chamber recovery (interruptible per-second loop).
+2. Tilt the stage to 0° under the holder selected now, verified by an
+   arrival check. The coater routine moves the stage and returns it to
+   where it started, so a high-tilt position left by a GIS deposition
+   must not be the return point.
+3. Select the holder the coater runs under (``required_holder``, the
+   AutoGrid shuttle holder in the workflow), verified by readback — a
+   GIS deposition may have left another holder selected. No-op when
+   already selected.
+4. Rotate the stage to ``rotation_deg`` (−70° in the workflow) in
+   ``rotation_coordinate_system`` (xT's Specimen frame in the
+   workflow: the coater position is defined there, and the RAW frame
+   the app uses elsewhere does not land on it), compucentrically when
+   ``rotation_compucentric`` is set (the workflow sets it: X and Y
+   follow the rotation so the point under the beam stays put),
+   verified by an arrival check of the rotation read back in that
+   frame. The coater returns the stage here; nothing moves it back
+   afterwards.
+5. Home the sputter coater if not already homed (uninterruptible).
+6. Set ion species (plasma gas).
+7. Turn on the ion beam.
+8. Set ion beam high voltage to the sputter coat HV (12 kV).
+9. Set ion beam current and sputter coater current to matching values.
+10. Run the sputter (uninterruptible; capped in simulation mode).
+11. Run the chamber recovery (interruptible per-second loop).
+
+Steps 2–4 run only when the activity was given a stage position to
+take (``rotation_deg``) or a holder; the Cryo Prep workflow always
+passes both.
 
 Stop checks are issued before every AutoScript call and immediately
 after the two uninterruptible ones (``home()`` and ``run()``); a stop
@@ -34,13 +55,17 @@ hardware steps and flips to determinate for chamber recovery.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .. import defaults
+from ..microscope.holder import select_holder
 from ..microscope.ion_beam_ops import IonBeamOpsLike, resolve_plasma_gas_enum
 from ..microscope.sputter_ops import SputterOpsLike
+from ..microscope.stage_moves import rotate_to, tilt_to_zero
+from ..microscope.stage_ops import StageOpsLike
 from ..pre_start_checks import PreStartCheck
 from ..pre_start_checks.checks import StagePositionWithinSafeRangeCheck
 from .base import (
@@ -109,25 +134,66 @@ class SputterCoatService(ActivityService):
         duration_s: int,
         chamber_recovery_s: int,
         instance_id: str,
+        stage_ops: Optional[StageOpsLike] = None,
+        required_holder: str = "",
+        rotation_deg: Optional[float] = None,
+        rotation_coordinate_system: Optional[str] = None,
+        rotation_compucentric: bool = False,
     ) -> None:
         """Construct the activity.
 
         Parameters mirror the :class:`SputterCoatRecord` fields. The
         ``instance_id`` is forwarded so log messages can disambiguate
         multiple Sputter Coat instances in the same workflow.
+
+        ``required_holder`` is the xT holder the coater runs under
+        (``defaults.SPUTTER_COAT_HOLDER`` in the Cryo Prep workflow);
+        empty means "leave the holder alone". ``rotation_deg`` is the
+        rotation the stage takes, flat, before the coater
+        (``defaults.SPUTTER_COAT_ROTATION_DEG`` in the workflow); ``None``
+        leaves the rotation alone. ``rotation_coordinate_system`` names
+        the frame of that rotation, a ``CoordinateSystem`` enumeration
+        value (the workflow passes
+        ``defaults.SPUTTER_COAT_ROTATION_COORDINATE_SYSTEM``, xT's
+        Specimen frame); ``None`` is the stage's default frame.
+        ``rotation_compucentric`` makes that rotation compucentric (the
+        workflow passes ``defaults.SPUTTER_COAT_ROTATION_COMPUCENTRIC``).
+        Either a holder or a rotation makes the activity tilt the stage
+        to 0° first. ``stage_ops`` carries the holder, tilt and
+        rotation API and is required whenever either is set.
         """
         super().__init__()
         self._ion_beam = ion_beam_ops
         self._sputter = sputter_ops
+        self._stage = stage_ops
 
         self._grid_index = int(grid_index)
         self._ion_species_index = int(ion_species_index)
         self._ion_current_a = float(ion_current_a)
         self._duration_s = int(duration_s)
         self._chamber_recovery_s = int(chamber_recovery_s)
+        self._required_holder = str(required_holder)
+        self._rotation_deg = (
+            None if rotation_deg is None else float(rotation_deg)
+        )
+        self._rotation_coordinate_system = (
+            None if rotation_coordinate_system is None
+            else str(rotation_coordinate_system)
+        )
+        self._rotation_compucentric = bool(rotation_compucentric)
+        if self._moves_stage and self._stage is None:
+            raise ValueError(
+                "SputterCoatService needs stage_ops when required_holder "
+                "or rotation_deg is set"
+            )
         # Override the class default with this instance's id. Read by
         # the workflow runner for per-instance status routing.
         self.instance_id = str(instance_id)
+
+    @property
+    def _moves_stage(self) -> bool:
+        """True when the activity positions the stage before the coater."""
+        return bool(self._required_holder) or self._rotation_deg is not None
 
     def run(
         self,
@@ -210,6 +276,75 @@ class SputterCoatService(ActivityService):
         # (which is the one phase we *can* report determinate
         # progress for, because it's our own time.sleep loop).
         report_indeterminate(on_progress)
+
+        # ---------------------------------------------------------------
+        # Tilt the stage to 0° first, under the holder selected now.
+        # The coater routine moves the stage and returns it to where it
+        # was when the routine started; a preceding GIS Deposition may
+        # have left it at a high-tilt position that the holder selected
+        # below does not permit. Flat first, so the routine's return
+        # lands at 0° tilt. Verified by an arrival check — see
+        # microscope/stage_moves.py.
+        # ---------------------------------------------------------------
+        if stop_event.is_set():
+            return ActivityResult.STOP
+
+        if self._moves_stage:
+            try:
+                tilt_to_zero(self._stage, on_status=on_status)
+            except Exception as exc:
+                report_activity_exception(
+                    on_status, log_prefix, status_prefix, "tilt to zero", exc,
+                )
+                return ActivityResult.EXCEPTION
+
+        # ---------------------------------------------------------------
+        # Select the holder the coater runs under (the AutoGrid shuttle
+        # holder in the workflow). A preceding GIS Deposition may have
+        # left the holder its position was saved with selected. Selected
+        # while the stage is flat; verified by readback — see
+        # microscope/holder.py.
+        # ---------------------------------------------------------------
+        if stop_event.is_set():
+            return ActivityResult.STOP
+
+        if self._required_holder:
+            try:
+                select_holder(
+                    self._stage, self._required_holder,
+                    should_abort=stop_event.is_set,
+                    on_status=on_status,
+                )
+            except Exception as exc:
+                report_activity_exception(
+                    on_status, log_prefix, status_prefix,
+                    "holder selection", exc,
+                )
+                return ActivityResult.EXCEPTION
+
+        # ---------------------------------------------------------------
+        # Rotate the stage, flat, to the coater rotation in the
+        # rotation's frame (xT's Specimen frame in the workflow),
+        # compucentrically in the workflow. The coater returns the
+        # stage here; nothing moves it back. Verified by an arrival
+        # check of the rotation read back in the same frame.
+        # ---------------------------------------------------------------
+        if stop_event.is_set():
+            return ActivityResult.STOP
+
+        if self._rotation_deg is not None:
+            try:
+                rotate_to(
+                    self._stage, math.radians(self._rotation_deg),
+                    coordinate_system=self._rotation_coordinate_system,
+                    compucentric=self._rotation_compucentric,
+                    on_status=on_status,
+                )
+            except Exception as exc:
+                report_activity_exception(
+                    on_status, log_prefix, status_prefix, "rotation", exc,
+                )
+                return ActivityResult.EXCEPTION
 
         # ---------------------------------------------------------------
         # Home the sputter coater if not already homed.
@@ -357,11 +492,13 @@ class SputterCoatService(ActivityService):
         """Sputter Coat verifies the stage is in a safe position
         before any of the activity's hardware steps.
 
-        Advisory (ASK_CONFIRM on failure) — Sputter Coat doesn't
-        itself drive the stage, but it runs in a workflow where
-        adjacent activities (GIS Deposition, Home Stage) do, and
-        the stage's starting position is the operationally
-        meaningful one to surface.
+        Advisory (ASK_CONFIRM on failure) — Sputter Coat only tilts
+        and rotates the stage in place before the coater, but it runs
+        in a workflow where adjacent activities (GIS Deposition, Home
+        Stage) move it, and the stage's starting position is the
+        operationally meaningful one to surface. Whether Microscope
+        Control lists the holder the coater runs under is checked by
+        the workflow's Start validation, not here.
         """
         return [StagePositionWithinSafeRangeCheck()]
 
@@ -397,4 +534,13 @@ class SputterCoatService(ActivityService):
             "ion_current_a": self._ion_current_a,
             "duration_s": self._duration_s,
             "chamber_recovery_s": self._chamber_recovery_s,
+            # The holder the coater ran under; empty = the holder was
+            # left alone.
+            "holder": self._required_holder,
+            # The rotation the stage took before the coater, its frame
+            # and whether it was compucentric; None = the rotation was
+            # left alone / the stage's default frame.
+            "rotation_deg": self._rotation_deg,
+            "rotation_coordinate_system": self._rotation_coordinate_system,
+            "rotation_compucentric": self._rotation_compucentric,
         }
