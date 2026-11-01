@@ -33,6 +33,7 @@ _K_LAMELLA_SPUTTER_DURATION_S = _PREFIX + "lamellaSputterDurationS"
 _K_MOVE_STAGE_TO_ORIGINAL = _PREFIX + "moveStageToOriginalPosition"
 _K_RESTORE_PFIB_VOLTAGE_CURRENT = _PREFIX + "restoreOriginalPFIBVoltageAndCurrent"
 _K_RESTORE_PFIB_ION_SPECIES = _PREFIX + "restoreOriginalPFIBIonSpecies"
+_K_RESTORE_SEM_VOLTAGE_CURRENT = _PREFIX + "restoreOriginalSEMVoltageAndCurrent"
 # Key kept from v3.0.6 ("zeroTiltBeforeGisDeposition") so a stored
 # choice carries over; since v3.1.0 the setting covers every stage move.
 _K_ZERO_TILT_BEFORE_STAGE_MOVES = _PREFIX + "zeroTiltBeforeGisDeposition"
@@ -54,6 +55,7 @@ class SettingsController(QObject):
     moveStageToOriginalPositionChanged = Signal()
     restoreOriginalPFIBVoltageAndCurrentChanged = Signal()
     restoreOriginalPFIBIonSpeciesChanged = Signal()
+    restoreOriginalSEMVoltageAndCurrentChanged = Signal()
     zeroTiltBeforeStageMovesChanged = Signal()
     scanRotateAfterRotationChanged = Signal()
     zeroTiltBeforeRotationChanged = Signal()
@@ -96,6 +98,10 @@ class SettingsController(QObject):
         self._restore_pfib_ion_species = self._read_bool(
             _K_RESTORE_PFIB_ION_SPECIES,
             defaults.RESTORE_ORIGINAL_PFIB_ION_SPECIES,
+        )
+        self._restore_sem_voltage_current = self._read_bool(
+            _K_RESTORE_SEM_VOLTAGE_CURRENT,
+            defaults.RESTORE_ORIGINAL_SEM_VOLTAGE_CURRENT,
         )
         self._zero_tilt_before_stage_moves = self._read_bool(
             _K_ZERO_TILT_BEFORE_STAGE_MOVES,
@@ -205,12 +211,13 @@ class SettingsController(QObject):
 
     # --- Restore original PFIB voltage and current -------------------------
     #
-    # Governs the beam's electrical state on restore: high voltage,
-    # beam current, and on/off. On/off is folded into this group by
-    # PFIBConditionsRecorder — see its docstring. Applied only after
-    # a fully successful Cryo Prep run — a stopped, failed, or
-    # aborted run leaves the beam as-is (see CPWorkflow._after_run).
-    # Independent of the ion-species toggle below.
+    # Governs the PFIB's high voltage and beam current on restore,
+    # written when a Cryo Prep run ends on every exit path (ADR 0005):
+    # a run stopped mid-scan must not leave the beam at the deposition
+    # current. The beam's on/off state rides with this setting but is
+    # restored only after a fully successful run (see
+    # PFIBConditionsRecorder and CPWorkflow._after_run). Independent of
+    # the ion-species toggle below.
 
     @Property(bool, notify=restoreOriginalPFIBVoltageAndCurrentChanged)
     def restoreOriginalPFIBVoltageAndCurrent(self) -> bool:
@@ -232,7 +239,7 @@ class SettingsController(QObject):
     # aborted run leaves the species as-is, since a switch-back
     # re-strikes the plasma source and can take minutes (see
     # CPWorkflow._after_run). Independent of the voltage/current
-    # toggle above.
+    # toggles.
 
     @Property(bool, notify=restoreOriginalPFIBIonSpeciesChanged)
     def restoreOriginalPFIBIonSpecies(self) -> bool:
@@ -246,6 +253,26 @@ class SettingsController(QObject):
         self._restore_pfib_ion_species = value
         self._qs.setValue(_K_RESTORE_PFIB_ION_SPECIES, value)
         self.restoreOriginalPFIBIonSpeciesChanged.emit()
+
+    # --- Restore original SEM voltage and current --------------------------
+    #
+    # Governs the SEM's high voltage and beam current on restore,
+    # captured at Start and written when a Cryo Prep run ends on every
+    # exit path (ADR 0005). Only a Scan During Deposition with the SEM
+    # changes them.
+
+    @Property(bool, notify=restoreOriginalSEMVoltageAndCurrentChanged)
+    def restoreOriginalSEMVoltageAndCurrent(self) -> bool:
+        return self._restore_sem_voltage_current
+
+    @restoreOriginalSEMVoltageAndCurrent.setter
+    def restoreOriginalSEMVoltageAndCurrent(self, value: bool) -> None:
+        value = bool(value)
+        if value == self._restore_sem_voltage_current:
+            return
+        self._restore_sem_voltage_current = value
+        self._qs.setValue(_K_RESTORE_SEM_VOLTAGE_CURRENT, value)
+        self.restoreOriginalSEMVoltageAndCurrentChanged.emit()
 
     # --- Zero tilt before stage moves ----------------------------------------
     #

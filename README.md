@@ -12,7 +12,7 @@ Full documentation: https://chrisleethompson.github.io/scripts/hydra_bio_cryo_ut
 ## Features
 
 - **RT Prep** activities for a room-temperature stage: GIS purge and home stage.
-- **Cryo Prep** activities for a cold stage: stage positions, sputter coat, GIS deposition, and home stage, with an activity list to run them in sequence.
+- **Cryo Prep** activities for a cold stage: stage positions, sputter coat, GIS deposition (optionally scanning with the SEM or FIB while the valve is open), and home stage, with an activity list to run them in sequence.
 - **Stage/Scan** controls for driving the stage to regions of interest.
 - **Lift-out Angle Calc** with three calculators for cryo lift-out stage tilt angles.
 - **Milling Angle Calc** with interactive graphics showing stage tilt relative to the SEM, FIB, GIS, and milling positions.

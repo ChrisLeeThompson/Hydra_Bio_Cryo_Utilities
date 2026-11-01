@@ -61,15 +61,18 @@ SPUTTER_DURATION_MAX_S: int = 999
 # return the stage to where the session began, on a successful run.
 #
 # The two PFIB-restore toggles are independent axes (see
-# PFIBConditionsRecorder): one restores the beam's electrical state
-# (high voltage, beam current, and on/off), the other restores the
-# ion species (plasma gas). Splitting lets the user, e.g., revert
-# voltage/current for imaging while keeping the species that was
-# switched in for sputter coating. Like the stage restore, both
-# apply only after a fully successful run (see CPWorkflow._after_run).
+# PFIBConditionsRecorder): one restores the beam's voltage and current,
+# the other restores the ion species (plasma gas). Splitting lets the
+# user, e.g., revert voltage/current for imaging while keeping the
+# species that was switched in for sputter coating. Voltage and current
+# (PFIB and SEM) are restored on every exit path, since a run stopped
+# mid-scan would otherwise leave a beam at the deposition current; the
+# ion species, the PFIB on/off state and the stage position are
+# restored only after a fully successful run (see CPWorkflow._after_run).
 MOVE_STAGE_TO_ORIGINAL_POSITION: bool = True
-RESTORE_ORIGINAL_PFIB_VOLTAGE_CURRENT: bool = False
+RESTORE_ORIGINAL_PFIB_VOLTAGE_CURRENT: bool = True
 RESTORE_ORIGINAL_PFIB_ION_SPECIES: bool = False
+RESTORE_ORIGINAL_SEM_VOLTAGE_CURRENT: bool = True
 
 # --- Stage move safety ---
 # When True, every move the app makes to a saved or captured position
@@ -78,12 +81,12 @@ RESTORE_ORIGINAL_PFIB_ION_SPECIES: bool = False
 # tilt to the position's tilt. Rotation therefore happens flat and the
 # tilt is applied only once the stage is at the target rotation; a
 # single five-axis move gives no control over the order in which xT
-# applies rotation and tilt. When the move also changes the holder (GIS
-# Deposition, Move To), the stage tilts to 0° under the current holder
-# and the position's holder is selected while the stage is flat. Costs
-# up to two extra tilt moves per position, so it's a setting: workflows
-# that hop between nearby positions (e.g. grid 1 -> grid 2) can leave
-# it off. See microscope/stage_moves.py.
+# applies rotation and tilt. Costs up to two extra tilt moves per
+# position, so it's a setting: workflows that hop between nearby
+# positions (e.g. grid 1 -> grid 2) can leave it off. A holder change
+# (GIS Deposition, Move To) always tilts the stage to 0° first, whatever
+# this setting says: see microscope/holder.py. See also
+# microscope/stage_moves.py.
 ZERO_TILT_BEFORE_STAGE_MOVES: bool = True
 
 # Arrival check. xT clamps a move that leaves the selected holder's
@@ -181,6 +184,14 @@ SPUTTER_COAT_ROTATION_COMPUCENTRIC: bool = True
 HOLDER_SWITCH_TIMEOUT_S: float = 10.0
 HOLDER_SWITCH_POLL_S: float = 0.5
 HOLDER_SWITCH_SETTLE_S: float = 2.0
+
+# Beam-on confirmation. After turn_on() returns, the beam is read back
+# until it reports on (every BEAM_ON_CONFIRM_POLL_S, up to
+# BEAM_ON_CONFIRM_TIMEOUT_S); a beam still off by then fails the
+# activity instead of sputtering or scanning with nothing. See
+# activities/beam_setup.py.
+BEAM_ON_CONFIRM_TIMEOUT_S: float = 10.0
+BEAM_ON_CONFIRM_POLL_S: float = 0.5
 
 
 # =========================================================================
@@ -338,6 +349,140 @@ GIS_DEPOSITION_DURATION_MIN_S: int = 1
 GIS_DEPOSITION_DURATION_MAX_S: int = 999
 
 GIS_DEPOSITION_CHAMBER_RECOVERY_DEFAULT_S: int = 30
+
+# --- Scan During Deposition ---
+# An option on a GIS Deposition activity: the SEM or the FIB scans the
+# field of view while the valve is open. The beam is set up before the
+# stage moves; the scan runs from one scan delay after the valve opens
+# to one scan delay before it closes. Each beam keeps its own species /
+# current / voltage and field width in the record, so switching beams
+# loses nothing; resolution, dwell and delay are shared.
+
+# Beam ids stored in records and templates, with their display names
+# (the Beam combo box, in this order).
+SCAN_BEAM_SEM: str = "sem"
+SCAN_BEAM_FIB: str = "fib"
+SCAN_BEAMS: List[Dict[str, str]] = [
+    {"id": SCAN_BEAM_SEM, "name": "SEM"},
+    {"id": SCAN_BEAM_FIB, "name": "FIB"},
+]
+SCAN_BEAM_IDS: List[str] = [b["id"] for b in SCAN_BEAMS]
+
+# xT's quads: the SEM in quad 1, the FIB in quad 2.
+SCAN_QUAD_SEM: int = 1
+SCAN_QUAD_FIB: int = 2
+
+# The FIB scans at 12 kV only; its currents reuse the Sputter Coat
+# species catalogue (SPUTTER_ION_SPECIES).
+SCAN_FIB_HIGH_VOLTAGE_V: int = SPUTTER_HIGH_VOLTAGE_V
+
+# SEM voltages (volts) and the currents offered at every voltage (xT's
+# list), in amperes. Same catalogue shape as the sputter currents:
+# "display" is the combo box label, "value" the SI value.
+SCAN_SEM_VOLTAGES: List[Dict[str, Any]] = [
+    {"display": "0.5", "value": 500.0},
+    {"display": "1",   "value": 1000.0},
+    {"display": "2",   "value": 2000.0},
+    {"display": "3",   "value": 3000.0},
+    {"display": "4",   "value": 4000.0},
+    {"display": "5",   "value": 5000.0},
+]
+SCAN_SEM_CURRENTS: List[Dict[str, Any]] = [
+    {"display": "1.6 pA",  "value": 1.6e-12},
+    {"display": "3.1 pA",  "value": 3.1e-12},
+    {"display": "6.3 pA",  "value": 6.3e-12},
+    {"display": "13 pA",   "value": 13e-12},
+    {"display": "25 pA",   "value": 25e-12},
+    {"display": "50 pA",   "value": 50e-12},
+    {"display": "0.10 nA", "value": 0.10e-9},
+    {"display": "0.20 nA", "value": 0.20e-9},
+    {"display": "0.40 nA", "value": 0.40e-9},
+    {"display": "0.80 nA", "value": 0.80e-9},
+    {"display": "1.6 nA",  "value": 1.6e-9},
+    {"display": "3.2 nA",  "value": 3.2e-9},
+    {"display": "6.4 nA",  "value": 6.4e-9},
+    {"display": "13 nA",   "value": 13e-9},
+    {"display": "26 nA",   "value": 26e-9},
+    {"display": "51 nA",   "value": 51e-9},
+    {"display": "0.10 µA", "value": 0.10e-6},
+]
+
+# Scan resolutions in xT's order. "value" is the AutoScript
+# ScanningResolution string; width and height give the frame time
+# (width × height × dwell).
+SCAN_RESOLUTIONS: List[Dict[str, Any]] = [
+    {"display": "768 × 512",   "value": "768x512",   "width": 768,  "height": 512},
+    {"display": "1536 × 1024", "value": "1536x1024", "width": 1536, "height": 1024},
+    {"display": "3072 × 2048", "value": "3072x2048", "width": 3072, "height": 2048},
+    {"display": "6144 × 4096", "value": "6144x4096", "width": 6144, "height": 4096},
+    {"display": "512 × 442",   "value": "512x442",   "width": 512,  "height": 442},
+    {"display": "1024 × 884",  "value": "1024x884",  "width": 1024, "height": 884},
+    {"display": "2048 × 1768", "value": "2048x1768", "width": 2048, "height": 1768},
+    {"display": "4096 × 3536", "value": "4096x3536", "width": 4096, "height": 3536},
+]
+SCAN_RESOLUTION_VALUES: List[str] = [r["value"] for r in SCAN_RESOLUTIONS]
+
+# Horizontal field width limits for the spin boxes (metres): 95% of
+# xT's maximum for each beam (SEM mode 1: 2.79 mm on the Hydra, read
+# 2026-11-01; FIB at 12 kV: 2.0 mm). At run time the activity reads the
+# limits back and caps the value at SCAN_HFW_CAP_FRACTION of the
+# reported maximum.
+SCAN_HFW_MIN_M: float = 1e-6
+SCAN_SEM_HFW_MAX_M: float = 2650e-6
+SCAN_FIB_HFW_MAX_M: float = 1900e-6
+SCAN_HFW_CAP_FRACTION: float = 0.95
+
+# Dwell time bounds (seconds). xT rounds the dwell to a multiple of
+# 25 ns; the spin box steps in microseconds with three decimals.
+SCAN_DWELL_MIN_S: float = 25e-9
+SCAN_DWELL_MAX_S: float = 100e-6
+
+# Scan timing (seconds). The scan starts one scan delay after the
+# valve opens and stops one scan delay before it closes, so the scan
+# time is the duration minus twice the delay. A deposition needs at
+# least SCAN_MIN_DURATION_S (1 s delay + 1 s scan + 1 s delay) for the
+# box to be ticked; below that the card greys it out and unticks it.
+SCAN_DELAY_MIN_S: int = 1
+SCAN_TIME_MIN_S: int = 1
+SCAN_MIN_DURATION_S: int = SCAN_DELAY_MIN_S * 2 + SCAN_TIME_MIN_S
+
+# Defaults: scan off; FIB with Xenon at 70 nA; SEM 1 kV at 26 nA; HFW at
+# each beam's limit; 4096 × 3536; dwell 0.1 µs; scan delay 5 s (80 s of
+# scanning in the default 90 s deposition).
+SCAN_ENABLED_DEFAULT: bool = False
+SCAN_BEAM_DEFAULT: str = SCAN_BEAM_FIB
+SCAN_ION_SPECIES_DEFAULT_INDEX: int = 0
+SCAN_FIB_CURRENT_DEFAULT_A: float = 70e-9
+SCAN_SEM_VOLTAGE_DEFAULT_V: float = 1000.0
+SCAN_SEM_CURRENT_DEFAULT_A: float = 26e-9
+SCAN_SEM_HFW_DEFAULT_M: float = SCAN_SEM_HFW_MAX_M
+SCAN_FIB_HFW_DEFAULT_M: float = SCAN_FIB_HFW_MAX_M
+SCAN_RESOLUTION_DEFAULT: str = "4096x3536"
+SCAN_DWELL_DEFAULT_S: float = 0.1e-6
+SCAN_DELAY_DEFAULT_S: int = 5
+
+# Auto contrast and brightness (xT's ACB, AutoScript's run_auto_cb with
+# the standard method) runs on the scan quad as soon as the scan
+# starts, so the operator can see the layer. It takes a few seconds,
+# counted as scan time; a failure is a warning and the scan goes on.
+SCAN_ACB_DEFAULT: bool = True
+
+# The SEM lens mode the scan needs: xT's mode 1, the only mode that
+# reaches the low magnifications the scan uses. AutoScript names the
+# optical modes with strings from its OpticalMode enumeration, and the
+# name a column reports for mode 1 differs: the Elstar column reports
+# "FieldFree"; other columns report "Standard". The SEM counts as in
+# mode 1 when its optical mode is one of these names, and the activity
+# switches to the first of them the SEM lists in available_values when
+# needed (never restored). The available list is logged at every scan
+# setup so an unexpected name shows up in the console log.
+SCAN_SEM_MODE_1_NAMES: Tuple[str, ...] = ("FieldFree", "Standard")
+
+# Stopping the scan: after stop_acquisition() the imaging state is
+# polled until it reads idle. If it is still acquiring after
+# SCAN_STOP_TIMEOUT_S the beam is blanked and the activity fails.
+SCAN_STOP_TIMEOUT_S: float = 2.0
+SCAN_STOP_POLL_S: float = 0.2
 
 
 # --- Chamber recovery bounds (shared) ---
@@ -522,13 +667,28 @@ STAGE_SAFE_RADIAL_RANGE_M: float = 8e-3   # 8 mm from chamber center
 #
 # DEV_SIMULATED_INITIAL_HOLDER:
 #   The holder the simulated stage starts with.
+#
+# DEV_FORCE_SCAN_STOP_FAILURE:
+#   Make the simulated imaging ops ignore stop_acquisition(), the way a
+#   scan that will not stop reads back as still acquiring. Exercises
+#   the Scan During Deposition fallback: the beam is blanked, the valve
+#   closes, the needle retracts and the activity fails with "scan did
+#   not stop, beam blanked".
+#
+# DEV_SIMULATED_SEM_OPTICAL_MODE:
+#   The optical mode the simulated SEM starts in ("FieldFree", as the
+#   Hydra's Elstar column reports mode 1). Set it to "Immersion" to
+#   exercise the SEM mode pre-start check (ASK_CONFIRM) and the
+#   activity's switch to mode 1.
 DEV_FORCE_SIMULATION: bool = False
 DEV_FORCE_UNLINKED: bool = False
 DEV_FORCE_STAGE_OUT_OF_RANGE: bool = False
 DEV_FORCE_HOLDER_OVERRIDE: bool = False
 DEV_FORCE_STAGE_SHORTFALL: bool = False
+DEV_FORCE_SCAN_STOP_FAILURE: bool = False
 DEV_SIMULATED_HOLDERS: List[str] = [*SUPPORTED_HOLDERS, "GenericHolder"]
 DEV_SIMULATED_INITIAL_HOLDER: str = "AutoGridShuttle35"
+DEV_SIMULATED_SEM_OPTICAL_MODE: str = "FieldFree"
 
 # Radial distance (metres) used to seed the stage position when
 # DEV_FORCE_STAGE_OUT_OF_RANGE is set. Chosen comfortably past

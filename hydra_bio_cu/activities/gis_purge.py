@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from typing import Any, Dict
 
 from ..microscope.gis_ops import GISOpsLike
@@ -92,12 +91,12 @@ class GISPurgeService(ActivityService):
                 on_status(
                     f"GIS purge: {elapsed}/{self._purge_duration_s} s"
                 )
-                time.sleep(1)
+                stop_event.wait(1)
             on_progress(self._purge_duration_s, self._purge_duration_s)
             on_status(
                 f"GIS purge: {self._purge_duration_s}/{self._purge_duration_s} s"
             )
-            time.sleep(1)
+            stop_event.wait(1)
 
             # --- Close valve ---
             on_status("GIS purge: closing valve")
@@ -120,14 +119,14 @@ class GISPurgeService(ActivityService):
                     on_status(
                         f"Chamber recovery: {elapsed}/{self._chamber_recovery_s} s"
                     )
-                    time.sleep(1)
+                    stop_event.wait(1)
                 on_progress(
                     self._chamber_recovery_s, self._chamber_recovery_s
                 )
                 on_status(
                     f"Chamber recovery: {self._chamber_recovery_s}/{self._chamber_recovery_s} s"
                 )
-                time.sleep(1)
+                stop_event.wait(1)
 
             on_status("GIS purge: complete")
             return ActivityResult.COMPLETE

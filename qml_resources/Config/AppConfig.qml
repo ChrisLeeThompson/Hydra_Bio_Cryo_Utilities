@@ -111,6 +111,16 @@ QtObject {
     readonly property int activityStagePositionValueColumnWidth: 140
     readonly property int activityStackHeaderColumnSpacing: 2
 
+    // GIS Deposition — Scan During Deposition section: the divider
+    // above the checkbox, and the small gaps before Resolution and
+    // Scan Delay.
+    readonly property color scanSectionDividerColor: "#3a4a55"
+    readonly property int scanSectionGap: 4
+    readonly property int scanRowGroupGap: 2
+    // Show the scan rows only while the box is ticked (false), or
+    // always, greyed out when unticked (true).
+    readonly property bool scanRowsAlwaysShown: false
+
     // Activity container — icons & controls
     readonly property int activityStatusIconSize: 20
     readonly property int activityChevronIconSize: 18

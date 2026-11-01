@@ -19,13 +19,15 @@ skipping the activity — successive Sputter Coat / GIS Deposition
 activities lay down dependent material layers, and a missing
 intermediate layer is worse than running fewer activities.
 
-PFIB conditions are captured once in :meth:`_before_run` and restored
-in :meth:`_after_run` when either PFIB-restore setting is on. The two
-settings map to the recorder's two restore groups — beam-electrical
-(high voltage, beam current, on/off) and ion species (plasma gas) —
-so the user can revert one without the other. Every restore (PFIB and
-stage position) fires only after a fully successful run; a stopped,
-failed, or aborted run leaves the microscope exactly as it is.
+Beam conditions are captured once in :meth:`_before_run` and restored
+in :meth:`_after_run` (ADR 0005): the PFIB's voltage and current and
+the SEM's voltage and current, each behind its setting, on every exit
+path; the PFIB ion species (behind its setting) and the PFIB on/off
+state only after a fully successful run. When an enabled GIS
+Deposition scans, the quads and both beams' field width, resolution
+and dwell are captured too and put back on every exit path, with no
+setting; a failure there is a warning. The stage position is restored
+only after a fully successful run.
 
 Holders: GIS Deposition selects the holder its position was saved
 with (the holder selected at Start, the Start holder, for a position
@@ -38,7 +40,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import List, Optional, Set, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 from PySide6.QtCore import (
     Property,
@@ -49,7 +51,7 @@ from PySide6.QtCore import (
 
 from .. import defaults
 from ..activities.base import ActivityResult, ActivityService, StatusCallback
-from ..activities.gis_deposition import GISDepositionService
+from ..activities.gis_deposition import GISDepositionService, ScanSettings
 from ..activities.home_stage import HomeStageService
 from ..activities.sputter_coat import SputterCoatService
 from ..cryo.activity_records import (
@@ -58,9 +60,15 @@ from ..cryo.activity_records import (
     GISDepositionRecord,
     SputterCoatRecord,
 )
+from ..cryo import scan_timing
 from ..cryo.controller import CryoActivitiesController
 from ..microscope import MicroscopeClientLike
-from ..microscope.holder import needs_confirmation, select_holder
+from ..microscope.holder import (
+    HolderSwitchAborted,
+    needs_confirmation,
+    reach_holder,
+    select_holder,
+)
 from ..microscope.ion_beam_ops import resolve_plasma_gas_enum
 from ..microscope.stage_moves import StageMoveShortfall, StageTarget
 from ..status_text import SEE_LOG, exception_detail
@@ -69,6 +77,14 @@ from ..microscope.recorders.pfib_conditions import (
     PFIBConditionsRecorder,
     PFIBConditionsSnapshot,
     RestoreFailure,
+)
+from ..microscope.recorders.scan_conditions import (
+    ScanConditionsRecorder,
+    ScanConditionsSnapshot,
+)
+from ..microscope.recorders.sem_conditions import (
+    SEMConditionsRecorder,
+    SEMConditionsSnapshot,
 )
 from ..microscope.recorders.stage_position import (
     StagePositionSnapshot,
@@ -82,6 +98,7 @@ from ..pre_start_checks import (
 )
 from ..pre_start_checks.checks import (
     HolderPositionsCheck,
+    SEMModeCheck,
 )
 from ..settings.settings_controller import SettingsController
 from ..stage_positions.controller import StagePositionsController
@@ -100,34 +117,37 @@ from .settings_snapshot import WorkflowSettingsSnapshot
 logger = logging.getLogger(__name__)
 
 
-def _compose_pfib_restore_warning(failures: List[RestoreFailure]) -> str:
-    """Short user-facing summary of a partial/failed PFIB restore.
+def _compose_restore_warning(
+    name: str, failures: List[RestoreFailure],
+) -> str:
+    """Short user-facing summary of a partial/failed restore.
 
     Folded into the final status-bar text by the runner, so it stays
     one short line; the per-field errors are in the console log and
-    the session-log record. Shapes:
+    the session-log record. Shapes, for ``name`` "PFIB":
 
     * abandoned:  ``"PFIB restore abandoned before completion"``
     * one field:  ``"PFIB restore failed: beam on/off (see console log)"``
     * multiple:   ``"PFIB restore failed: 3 settings (see console log)"``
     """
     if any(f.field == ABANDONED_FIELD for f in failures):
-        return "PFIB restore abandoned before completion"
+        return f"{name} restore abandoned before completion"
     if len(failures) == 1:
         what = failures[0].field
     else:
         what = f"{len(failures)} settings"
-    return f"PFIB restore failed: {what} {SEE_LOG}"
+    return f"{name} restore failed: {what} {SEE_LOG}"
 
 
-def _build_pfib_restore_record(
+def _build_restore_record(
+    activity_id: str,
+    name: str,
     failures: List[RestoreFailure],
+    params: dict,
     *,
-    restore_species: bool,
-    restore_beam_electrical: bool,
     duration_s: float,
 ) -> dict:
-    """Synthetic session-log record for a failed/abandoned PFIB restore.
+    """Synthetic session-log record for a failed/abandoned restore.
 
     The key set is the contract consumed (with bare subscripts) by
     :meth:`WorkflowRunner._on_finished` when it emits the record
@@ -137,20 +157,32 @@ def _build_pfib_restore_record(
     """
     abandoned = any(f.field == ABANDONED_FIELD for f in failures)
     return {
-        "activity_id": "pfib_restore",
+        "activity_id": activity_id,
         # A user abandon is a stop, not a hardware failure.
         "result": (
             ActivityResult.STOP.value if abandoned
             else ActivityResult.EXCEPTION.value
         ),
         "duration_s": duration_s,
-        "last_status": _compose_pfib_restore_warning(failures),
+        "last_status": _compose_restore_warning(name, failures),
         "params": {
-            "restore_ion_species": restore_species,
-            "restore_voltage_current": restore_beam_electrical,
+            **params,
             "failed_fields": ", ".join(f.field for f in failures),
         },
     }
+
+
+def _enabled_scan_records(
+    records: List[object], enabled_ids: Set[str],
+) -> List[GISDepositionRecord]:
+    """The enabled GIS Deposition records whose scan is ticked."""
+    return [
+        record
+        for record in records
+        if record.instance_id in enabled_ids
+        and isinstance(record, GISDepositionRecord)
+        and record.scan_enabled
+    ]
 
 
 #: Final-status warning when the end-of-run holder selection failed.
@@ -165,7 +197,7 @@ def _build_holder_restore_record(
 ) -> dict:
     """Synthetic session-log record for a failed end-of-run holder select.
 
-    Same key contract as :func:`_build_pfib_restore_record`.
+    Same key contract as :func:`_build_restore_record`.
     """
     return {
         "activity_id": "holder_restore",
@@ -222,6 +254,13 @@ class CPWorkflow(WorkflowRunner):
         # recorder itself is constructed in :meth:`_on_commit_to_run`.
         self._pfib_recorder: Optional[PFIBConditionsRecorder] = None
         self._pfib_snapshot: Optional[PFIBConditionsSnapshot] = None
+
+        # SEM voltage/current and the quads / scan settings: same
+        # lifecycle as the PFIB recorder, restored on every exit path.
+        self._sem_recorder: Optional[SEMConditionsRecorder] = None
+        self._sem_snapshot: Optional[SEMConditionsSnapshot] = None
+        self._scan_recorder: Optional[ScanConditionsRecorder] = None
+        self._scan_snapshot: Optional[ScanConditionsSnapshot] = None
 
         # Stage-position recorder state — same lifecycle as the PFIB
         # recorder (construct in _on_commit_to_run, capture in
@@ -501,7 +540,12 @@ class CPWorkflow(WorkflowRunner):
         checks = self._gather_pre_start_checks()
         if checks:
             try:
-                snapshot = gather_snapshot(self._microscope)
+                snapshot = gather_snapshot(
+                    self._microscope,
+                    with_sem_mode=any(
+                        isinstance(c, SEMModeCheck) for c in checks
+                    ),
+                )
                 summary = run_pre_start_checks(checks, snapshot)
             except Exception:
                 # gather_snapshot reads live hardware; a transient glitch
@@ -571,35 +615,44 @@ class CPWorkflow(WorkflowRunner):
                 pairs.append((record, resolved))
         return pairs
 
-    def _required_holders(self) -> List[str]:
-        """Holders the run selects, in run order, deduped.
+    def _holder_entries(self) -> List[Tuple[Optional[str], str, str, str]]:
+        """Every holder the run selects, in run order, one per activity.
 
-        The holder each enabled GIS Deposition position was saved with
-        (a position with none contributes nothing: it is reached under
-        the Start holder), ``defaults.SPUTTER_COAT_HOLDER`` for an
-        enabled Sputter Coat, and ``defaults.HOME_STAGE_HOLDER`` when
-        Home Stage is enabled.
+        ``(instance id, holder, label, row message)``: the holder each
+        enabled GIS Deposition position was saved with (a position with
+        none contributes nothing: it is reached under the Start holder),
+        ``defaults.SPUTTER_COAT_HOLDER`` for each enabled Sputter Coat,
+        and ``defaults.HOME_STAGE_HOLDER`` (instance id None, no row)
+        when Home Stage is enabled. The message is what the activity's
+        row shows when Microscope Control does not list the holder.
         """
-        names: List[str] = []
-
-        def add(name: str) -> None:
-            if name and name not in names:
-                names.append(name)
-
+        entries: List[Tuple[Optional[str], str, str, str]] = []
         for record in self._cryo_activities.model.all_records():
             if record.instance_id not in self._enabled_instance_ids:
                 continue
             if isinstance(record, SputterCoatRecord):
-                add(defaults.SPUTTER_COAT_HOLDER)
+                entries.append((
+                    record.instance_id, defaults.SPUTTER_COAT_HOLDER,
+                    "Sputter Coat",
+                    "Sputter Coat selects the "
+                    f"{defaults.SPUTTER_COAT_HOLDER} holder, which "
+                    "Microscope Control does not list.",
+                ))
             elif isinstance(record, GISDepositionRecord):
                 position = self._stage_positions.get_record_by_id(
                     record.position_id
                 )
-                if position is not None:
-                    add(position.holder)
+                if position is not None and position.holder:
+                    entries.append((
+                        record.instance_id, position.holder, position.name,
+                        f"GIS Deposition position \"{position.name}\" was "
+                        f"saved with the {position.holder} holder, which "
+                        "Microscope Control does not list. Choose another "
+                        "position or update this one.",
+                    ))
         if self._home_stage_enabled:
-            add(defaults.HOME_STAGE_HOLDER)
-        return names
+            entries.append((None, defaults.HOME_STAGE_HOLDER, "Home Stage", ""))
+        return entries
 
     def _validate_holders(self) -> Optional[str]:
         """Read the Start holder; refuse when a holder the run selects is missing.
@@ -626,37 +679,22 @@ class CPWorkflow(WorkflowRunner):
             "CPWorkflow: holder %r selected at Start; available: %r",
             current, available,
         )
-        missing = [n for n in self._required_holders() if n not in available]
+        entries = self._holder_entries()
+        missing: List[str] = []
+        for _instance_id, holder, _label, _message in entries:
+            if holder not in available and holder not in missing:
+                missing.append(holder)
         if missing:
             # Flag each affected activity like a stage 2 failure so its
             # row shows what to fix; the bar names the first holder.
             # Home Stage has no row: the bar and the log cover it.
             affected: List[str] = []
-            for record, position in self._enabled_gis_positions():
-                if position.holder not in missing:
+            for instance_id, holder, label, message in entries:
+                if holder not in missing:
                     continue
-                affected.append(position.name)
-                self.validationFailed.emit(
-                    record.instance_id,
-                    f"GIS Deposition position \"{position.name}\" was saved "
-                    f"with the {position.holder} holder, which Microscope "
-                    "Control does not list. Choose another position or "
-                    "update this one.",
-                )
-            if defaults.SPUTTER_COAT_HOLDER in missing:
-                affected.append("Sputter Coat")
-                for record in self._cryo_activities.model.all_records():
-                    if (record.instance_id in self._enabled_instance_ids
-                            and isinstance(record, SputterCoatRecord)):
-                        self.validationFailed.emit(
-                            record.instance_id,
-                            "Sputter Coat selects the "
-                            f"{defaults.SPUTTER_COAT_HOLDER} holder, which "
-                            "Microscope Control does not list.",
-                        )
-            if (self._home_stage_enabled
-                    and defaults.HOME_STAGE_HOLDER in missing):
-                affected.append("Home Stage")
+                affected.append(label)
+                if instance_id is not None:
+                    self.validationFailed.emit(instance_id, message)
             logger.warning(
                 "CPWorkflow: refusing to start — holder(s) not available: %r "
                 "(affected: %r)",
@@ -695,13 +733,15 @@ class CPWorkflow(WorkflowRunner):
         Unknown record types are silently skipped (also mirroring
         the fetch behavior).
 
-        One holder check belongs to the workflow, not to an activity
-        class, so the mid-run re-check never evaluates it (the selected
-        holder changes during a run by design):
+        Two checks belong to the workflow, not to an activity class, so
+        the mid-run re-check never evaluates them:
         :class:`HolderPositionsCheck` when any enabled GIS Deposition
         position was saved with a holder that asks first
         (``HOLDERS_TO_CONFIRM``) — ASK_CONFIRM listing them, with the
-        Start holder read by :meth:`_validate_holders`.
+        Start holder read by :meth:`_validate_holders` (the selected
+        holder changes during a run by design); and
+        :class:`SEMModeCheck` when any enabled GIS Deposition scans
+        with the SEM — ASK_CONFIRM when the SEM is not in mode 1.
         """
         checks: List[PreStartCheck] = []
         for record in self._cryo_activities.model.all_records():
@@ -719,7 +759,19 @@ class CPWorkflow(WorkflowRunner):
         entries = self._holder_check_entries()
         if entries:
             checks.append(HolderPositionsCheck(entries, self._start_holder))
+        if any(
+            r.scan_beam == defaults.SCAN_BEAM_SEM
+            for r in self._scan_records()
+        ):
+            checks.append(SEMModeCheck())
         return checks
+
+    def _scan_records(self) -> List[GISDepositionRecord]:
+        """The enabled GIS Deposition records whose scan is ticked."""
+        return _enabled_scan_records(
+            self._cryo_activities.model.all_records(),
+            self._enabled_instance_ids,
+        )
 
     def _validate_record(self, record) -> Optional[str]:
         """Validate a single cryo activity record.
@@ -742,6 +794,43 @@ class CPWorkflow(WorkflowRunner):
                     "GIS Deposition references an unknown stage "
                     "position. Please choose a position from the list."
                 )
+            if record.scan_enabled:
+                return self._scan_error(record)
+        return None
+
+    @staticmethod
+    def _scan_error(record: GISDepositionRecord) -> Optional[str]:
+        """The backstop for a ticked scan's settings (hand-edited templates).
+
+        The card and the template loader keep the settings valid; this
+        refuses a Start that slipped past them. Returns the user-facing
+        message, or None when the scan can run.
+        """
+        if record.scan_beam not in defaults.SCAN_BEAM_IDS:
+            return "GIS Deposition scan: unknown beam."
+        if not scan_timing.scan_fits(record.duration_s, record.scan_delay_s):
+            return (
+                f"GIS Deposition scan: a {record.duration_s} s deposition "
+                f"with a {record.scan_delay_s} s scan delay leaves no scan "
+                "time. Shorten the delay or lengthen the duration."
+            )
+        if not (0 <= record.scan_ion_species_index
+                < len(defaults.PLASMA_GAS_SPECIES_NAMES)):
+            return "GIS Deposition scan: unknown ion species."
+        if record.scan_resolution not in defaults.SCAN_RESOLUTION_VALUES:
+            return (
+                f"GIS Deposition scan: resolution {record.scan_resolution!r} "
+                "is not offered."
+            )
+        # Only the floor is refused: the activity caps the field width
+        # against the limits the microscope reports at run time, so a
+        # stored value above the spin box limit (saved before the limit
+        # changed) still runs.
+        if not (record.scan_hfw_m >= defaults.SCAN_HFW_MIN_M):
+            return "GIS Deposition scan: field width below the minimum."
+        if not (defaults.SCAN_DWELL_MIN_S <= record.scan_dwell_s
+                <= defaults.SCAN_DWELL_MAX_S):
+            return "GIS Deposition scan: dwell time outside the allowed range."
         return None
 
     def _on_commit_to_run(self) -> None:
@@ -777,6 +866,33 @@ class CPWorkflow(WorkflowRunner):
             )
         else:
             self._pfib_recorder = None
+
+        # The SEM is captured only when a scan will change it (an
+        # enabled GIS Deposition scanning with the SEM) and the setting
+        # is on; a run that never touches the SEM leaves it alone.
+        sem_scan = any(
+            r.scan_beam == defaults.SCAN_BEAM_SEM for r in self._scan_records()
+        )
+        if self._settings_snapshot.restore_sem_voltage_current and sem_scan:
+            self._sem_recorder = SEMConditionsRecorder(
+                self._microscope.electron_beam
+            )
+            logger.info("CPWorkflow: SEM voltage/current restore enabled")
+        else:
+            self._sem_recorder = None
+
+        # The quads and scan settings are captured only when a scan
+        # will change them; there is no setting.
+        if self._scan_records():
+            self._scan_recorder = ScanConditionsRecorder(
+                self._microscope.imaging,
+                self._microscope.electron_beam,
+                self._microscope.ion_beam,
+            )
+            logger.info("CPWorkflow: a GIS Deposition scans; quads and "
+                        "scan settings will be restored")
+        else:
+            self._scan_recorder = None
 
         if self._settings_snapshot.move_stage_to_original:
             self._stage_recorder = StageRecorder(self._microscope.stage)
@@ -887,11 +1003,11 @@ class CPWorkflow(WorkflowRunner):
         """Capture restore-state before any activity runs.
 
         Captures whichever recorders were set up in
-        :meth:`_on_commit_to_run` — PFIB conditions and/or stage
-        position. Each capture is independent and best-effort: a
-        failure is logged and that recorder's snapshot left None
-        (so its restore is skipped), without aborting the run or
-        preventing the other capture.
+        :meth:`_on_commit_to_run` — PFIB conditions, SEM conditions,
+        quads and scan settings, and/or stage position. Each capture
+        is independent and best-effort: a failure is logged and that
+        recorder's snapshot left None (so its restore is skipped),
+        without aborting the run or preventing the other captures.
         """
         logger.info("CPWorkflow: Start holder %r", self._run_start_holder)
 
@@ -912,6 +1028,35 @@ class CPWorkflow(WorkflowRunner):
                     f"PFIB capture failed — not restored {SEE_LOG}"
                 )
 
+        if self._sem_recorder is not None:
+            on_status("Capturing SEM conditions...")
+            try:
+                self._sem_snapshot = self._sem_recorder.capture()
+            except Exception:
+                logger.exception(
+                    "CPWorkflow: SEM capture failed; proceeding without restore"
+                )
+                self._sem_snapshot = None
+                if not self._after_run_warning:
+                    self._after_run_warning = (
+                        f"SEM capture failed — not restored {SEE_LOG}"
+                    )
+
+        if self._scan_recorder is not None:
+            on_status("Capturing quads and scan settings...")
+            try:
+                self._scan_snapshot = self._scan_recorder.capture()
+            except Exception:
+                logger.exception(
+                    "CPWorkflow: scan settings capture failed; proceeding "
+                    "without restore"
+                )
+                self._scan_snapshot = None
+                if not self._after_run_warning:
+                    self._after_run_warning = (
+                        f"scan settings capture failed — not restored {SEE_LOG}"
+                    )
+
         if self._stage_recorder is not None:
             on_status("Capturing stage position...")
             try:
@@ -929,31 +1074,36 @@ class CPWorkflow(WorkflowRunner):
     def _after_run(self, on_status: StatusCallback, completed: bool) -> None:
         """Restore captured state after the activity loop exits.
 
-        The PFIB and stage restores are gated on a fully successful
-        run (``completed`` is True). After a stop, exception, or
-        mid-run abort the microscope is left exactly as it is:
+        Which restores run depends on the exit path (``completed`` is
+        True only after a fully successful run); see ADR 0005:
 
-        * **PFIB conditions** (voltage/current and ion species) — an
-          abnormal exit is not the moment to command more hardware
-          changes, and the species revert in particular is expensive:
-          a plasma-gas switch re-strikes the source and can take
-          minutes to settle. The skip is logged so the exit isn't
-          silent.
-        * **Stage position** — commanding further motion after an
-          abnormal exit is unsafe (a stop may be a reaction to a
-          collision risk; an exception may mean the stage isn't where
-          we think it is).
+        * **PFIB voltage and current** and **SEM voltage and current**
+          (each behind its setting) run on every exit path: changing
+          them moves nothing and re-strikes nothing, and a run stopped
+          mid-scan would otherwise leave a beam at the deposition
+          current.
+        * **PFIB ion species** (behind its setting) and the **PFIB
+          on/off state** run only after a successful run: a species
+          switch re-strikes the source and can take minutes, and the
+          source is never turned on after a failure.
+        * **Quads and both beams' scan settings** (captured only when
+          a GIS Deposition scans, no setting) run on every exit path;
+          a failure there is a warning.
+        * **Stage position** runs only after a successful run:
+          commanding further motion after an abnormal exit is unsafe
+          (a stop may be a reaction to a collision risk; an exception
+          may mean the stage isn't where we think it is).
 
-        The **holder** restore — selecting the Start holder again — is
-        the one cleanup that runs on every exit path: selecting a
-        holder is a software setting that moves nothing, and leaving a
-        holder a GIS Deposition position needed (the standard shuttle
-        holder, say) selected after a failure is the unsafe state — an
-        operator could later move the stage by hand believing the
-        limits of the loaded shuttle were in force (ADR 0001). It runs
-        last, after the stage return, which therefore runs under the
-        holder the last activity selected. Only the abandon gesture
-        skips it.
+        The **holder** restore — selecting the Start holder again —
+        runs on every exit path: selecting a holder is a software
+        setting that moves nothing, and leaving a holder a GIS
+        Deposition position needed (the standard shuttle holder, say)
+        selected after a failure is the unsafe state — an operator
+        could later move the stage by hand believing the limits of the
+        loaded shuttle were in force (ADR 0001). After a successful run
+        it is selected before the stage return (the position was
+        captured under it), so the return is not clamped by the holder
+        the last activity selected. Only the abandon gesture skips it.
 
         All restores are best-effort and independently guarded — one
         failing doesn't prevent the next. If a capture failed (its
@@ -966,26 +1116,48 @@ class CPWorkflow(WorkflowRunner):
         subsequent run, regardless of which restores fired.
         """
         # Latched Stop-press abandon semantics for all cleanup in this
-        # hook (PFIB restore and stage restore) — see the helper. With
-        # every restore success-gated, this only bites when a first
-        # Stop press lands during cleanup after a successful run (or a
-        # second press escalates during that cleanup).
+        # hook — see the helper: a first Stop press during the cleanup
+        # of a completed or failed run abandons it, and a second press
+        # escalates during the cleanup of a stopped run.
         should_abandon = build_abandon_predicate(
             self._stop_event, self._abandon_event,
         )
+        # The Start holder, selected again when the run ends. Set once
+        # it has been selected before the stage return.
+        target_holder = self._run_start_holder
+        holder_restored = False
 
-        # PFIB conditions — success only, same policy as the stage
-        # below.
-        if (completed
-                and self._pfib_recorder is not None
-                and self._pfib_snapshot is not None):
+        def abandoned_before(name: str) -> bool:
+            """True (warning set, log line) once the abandon gesture has
+            been seen; the remaining restores are then skipped rather
+            than each reporting its own abandoned record."""
+            if not should_abandon():
+                return False
+            logger.warning(
+                "CPWorkflow: cleanup abandoned; skipping the %s restore", name,
+            )
+            if not self._after_run_warning:
+                self._after_run_warning = (
+                    f"Cleanup abandoned — {name} not restored"
+                )
+            return True
+
+        # PFIB conditions: voltage and current on every exit path; the
+        # ion species and the on/off state only after a successful run
+        # (never re-strike or turn on the source after a failure).
+        if (self._pfib_recorder is not None
+                and self._pfib_snapshot is not None
+                and not abandoned_before("PFIB")):
             restore_vc = self._settings_snapshot.restore_pfib_voltage_current
-            restore_sp = self._settings_snapshot.restore_pfib_ion_species
-            # Tailor the status message to the enabled group(s) so the
-            # bar reflects what's actually being reverted rather than a
-            # generic "conditions". At least one flag is true here — the
-            # recorder is only constructed when one is — so one branch
-            # always fires.
+            restore_sp = (
+                self._settings_snapshot.restore_pfib_ion_species and completed
+            )
+            if (self._settings_snapshot.restore_pfib_ion_species
+                    and not completed):
+                logger.info(
+                    "CPWorkflow: skipping the PFIB ion species restore (run "
+                    "did not complete successfully); species left as it is"
+                )
             if restore_vc and restore_sp:
                 on_status(
                     "Restoring PFIB voltage, current, and species..."
@@ -994,56 +1166,49 @@ class CPWorkflow(WorkflowRunner):
                 on_status("Restoring PFIB voltage and current...")
             elif restore_sp:
                 on_status("Restoring PFIB ion species...")
-            t0_restore = time.monotonic()
-            try:
-                failures = self._pfib_recorder.restore(
-                    self._pfib_snapshot,
-                    restore_species=restore_sp,
-                    restore_beam_electrical=restore_vc,
-                    should_abandon=should_abandon,
+            if restore_vc or restore_sp:
+                self._run_restore(
+                    "pfib_restore", "PFIB",
+                    lambda: self._pfib_recorder.restore(
+                        self._pfib_snapshot,
+                        restore_species=restore_sp,
+                        restore_beam_electrical=restore_vc,
+                        restore_on_off=restore_vc and completed,
+                        should_abandon=should_abandon,
+                    ),
+                    {
+                        "restore_ion_species": restore_sp,
+                        "restore_voltage_current": restore_vc,
+                    },
                 )
-            except Exception as exc:
-                # restore() reports per-field hardware failures via its
-                # return value; reaching here means a bug in the
-                # restore machinery itself. Keep the guard (an
-                # after_run failure must never mask the workflow
-                # result) but surface it the same way.
-                logger.exception(
-                    "CPWorkflow: PFIB restore raised unexpectedly; "
-                    "conditions may not have been fully restored"
-                )
-                failures = [RestoreFailure(
-                    field="restore",
-                    error=f"{type(exc).__name__}: {exc}",
-                )]
-            restore_duration_s = time.monotonic() - t0_restore
 
-            if failures:
-                # Read by _on_finished on the GUI thread after the
-                # worker's queued `finished` emit — ordering
-                # guaranteed; see the attribute declarations in
-                # WorkflowRunner.__init__.
-                self._after_run_warning = _compose_pfib_restore_warning(
-                    failures,
-                )
-                self._after_run_records.append(_build_pfib_restore_record(
-                    failures,
-                    restore_species=restore_sp,
-                    restore_beam_electrical=restore_vc,
-                    duration_s=restore_duration_s,
-                ))
-        elif not completed and self._pfib_recorder is not None:
-            # The user asked for a restore, but the run ended by
-            # stop / exception / abort — leave the ion beam exactly
-            # as it is. Reverting now would command more hardware
-            # churn at the worst moment, and a species switch-back
-            # in particular re-strikes the plasma source and can
-            # take minutes. Log-only: the status bar stays on the
-            # stop/error/abort message.
-            logger.info(
-                "CPWorkflow: skipping PFIB conditions restore (run did "
-                "not complete successfully); ion beam left at current "
-                "settings"
+        # SEM voltage and current — every exit path.
+        if (self._sem_recorder is not None
+                and self._sem_snapshot is not None
+                and not abandoned_before("SEM")):
+            on_status("Restoring SEM voltage and current...")
+            self._run_restore(
+                "sem_restore", "SEM",
+                lambda: self._sem_recorder.restore(
+                    self._sem_snapshot,
+                    restore_on_off=completed,
+                    should_abandon=should_abandon,
+                ),
+                {"restore_voltage_current": True, "restore_on_off": completed},
+            )
+
+        # Quads and both beams' scan settings — every exit path, a
+        # warning on failure.
+        if (self._scan_recorder is not None
+                and self._scan_snapshot is not None
+                and not abandoned_before("scan settings")):
+            on_status("Restoring quads and scan settings...")
+            self._run_restore(
+                "scan_restore", "Scan settings",
+                lambda: self._scan_recorder.restore(
+                    self._scan_snapshot, should_abandon=should_abandon,
+                ),
+                {},
             )
 
         # Stage position — success only, and never after an abandon:
@@ -1062,6 +1227,48 @@ class CPWorkflow(WorkflowRunner):
         elif completed:
             if (self._stage_recorder is not None
                     and self._stage_snapshot is not None):
+                # The original position was captured under the Start
+                # holder, so it is selected first (flat first when it
+                # changes); the return then runs under it and the
+                # holder restore below is already done. A holder that
+                # will not select is logged and retried below; the
+                # return still runs, and its arrival check reports a
+                # miss.
+                if target_holder:
+                    try:
+                        reach_holder(
+                            self._microscope.stage, target_holder,
+                            should_abort=should_abandon, on_status=on_status,
+                        )
+                        holder_restored = True
+                    except HolderSwitchAborted:
+                        logger.warning(
+                            "CPWorkflow: holder restore interrupted before "
+                            "the stage return; neither is restored"
+                        )
+                        if not self._after_run_warning:
+                            self._after_run_warning = (
+                                "Cleanup abandoned — holder and stage not "
+                                "restored"
+                            )
+                    except Exception:
+                        logger.exception(
+                            "CPWorkflow: the Start holder %r could not be "
+                            "selected before the stage return; the return "
+                            "runs under the holder selected now",
+                            target_holder,
+                        )
+                if should_abandon():
+                    logger.warning(
+                        "CPWorkflow: cleanup abandoned; skipping "
+                        "stage-position restore"
+                    )
+                    if not self._after_run_warning:
+                        self._after_run_warning = (
+                            "Cleanup abandoned — stage not restored"
+                        )
+                    self._finish_after_run()
+                    return
                 on_status("Returning stage to original position...")
                 t0_stage = time.monotonic()
                 try:
@@ -1119,11 +1326,10 @@ class CPWorkflow(WorkflowRunner):
             )
 
         # Holder — every exit path (see the docstring): the Start holder
-        # again. Skipped only by the abandon gesture, which is surfaced
-        # like the stage case. A no-op (no status) when it is still
-        # selected.
-        target_holder = self._run_start_holder
-        if target_holder:
+        # again, unless the stage return above already selected it.
+        # Skipped only by the abandon gesture, which is surfaced like
+        # the stage case. A no-op (no status) when it is still selected.
+        if target_holder and not holder_restored:
             if should_abandon():
                 logger.warning(
                     "CPWorkflow: cleanup abandoned; skipping holder restore"
@@ -1140,6 +1346,17 @@ class CPWorkflow(WorkflowRunner):
                         should_abort=should_abandon,
                         on_status=on_status,
                     )
+                except HolderSwitchAborted:
+                    # A Stop press during the readback wait: the
+                    # abandon gesture, not a hardware failure.
+                    logger.warning(
+                        "CPWorkflow: holder restore abandoned during the "
+                        "readback wait"
+                    )
+                    if not self._after_run_warning:
+                        self._after_run_warning = (
+                            "Cleanup abandoned — holder not restored"
+                        )
                 except Exception as exc:
                     logger.exception(
                         "CPWorkflow: holder restore failed; holder may not "
@@ -1155,13 +1372,55 @@ class CPWorkflow(WorkflowRunner):
                         )
                     )
 
-        # Drop all references — next run creates fresh ones.
+        self._finish_after_run()
+
+    def _finish_after_run(self) -> None:
+        """Drop every recorder and snapshot reference; the next run
+        creates fresh ones."""
         self._pfib_snapshot = None
         self._pfib_recorder = None
+        self._sem_snapshot = None
+        self._sem_recorder = None
+        self._scan_snapshot = None
+        self._scan_recorder = None
         self._stage_snapshot = None
         self._stage_recorder = None
         self._settings_snapshot = None
         self._run_start_holder = ""
+
+    def _run_restore(
+        self,
+        activity_id: str,
+        name: str,
+        restore: Callable[[], List[RestoreFailure]],
+        params: dict,
+    ) -> None:
+        """Run a best-effort restore; fold failures into the warning and log.
+
+        ``restore`` returns the recorder's failure list. A raise means a
+        bug in the restore machinery; it is reported the same way so an
+        after_run failure never masks the workflow result. The first
+        warning wins in the final status (``_after_run_warning`` is read
+        by ``_on_finished`` on the GUI thread after the worker's queued
+        ``finished`` emit); every failed restore gets a session log
+        record.
+        """
+        t0 = time.monotonic()
+        try:
+            failures = restore()
+        except Exception as exc:
+            logger.exception("CPWorkflow: %s restore raised unexpectedly", name)
+            failures = [RestoreFailure(
+                field="restore", error=f"{type(exc).__name__}: {exc}",
+            )]
+        if not failures:
+            return
+        if not self._after_run_warning:
+            self._after_run_warning = _compose_restore_warning(name, failures)
+        self._after_run_records.append(_build_restore_record(
+            activity_id, name, failures, params,
+            duration_s=time.monotonic() - t0,
+        ))
 
     # --- Activity builders -------------------------------------------------
 
@@ -1205,8 +1464,11 @@ class CPWorkflow(WorkflowRunner):
         up from :class:`StagePositionsController` by id. Its five axes
         become the :class:`StageTarget` the activity moves to, and the
         holder it was saved with is selected first; a position with no
-        recorded holder is reached under the Start holder.
+        recorded holder is reached under the Start holder. A ticked
+        scan becomes the activity's :class:`ScanSettings`, with the
+        imaging and beam ops it needs.
         """
+        scan = ScanSettings.from_record(record) if record.scan_enabled else None
         return GISDepositionService(
             gis_ops=self._microscope.gis,
             stage_ops=self._microscope.stage,
@@ -1218,6 +1480,10 @@ class CPWorkflow(WorkflowRunner):
             staged=self._settings_snapshot.zero_tilt_before_stage_moves,
             instance_id=record.instance_id,
             required_holder=resolved_position.holder or self._run_start_holder,
+            scan=scan,
+            imaging_ops=self._microscope.imaging if scan else None,
+            electron_beam_ops=self._microscope.electron_beam if scan else None,
+            ion_beam_ops=self._microscope.ion_beam if scan else None,
         )
 
     def _build_home_stage(self) -> HomeStageService:

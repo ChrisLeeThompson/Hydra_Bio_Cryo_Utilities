@@ -524,14 +524,12 @@ class _WorkflowWorker(QObject):
                     last_detail[0] = detail
                     self.statusUpdated.emit(text)
 
-                # Capture the activity's parameter summary once for both
-                # emit paths (completion and exception). ``parameter_summary``
-                # reads constructor state and per ``ActivityService``'s
-                # "single-use, stateless beyond constructor" contract,
-                # ``run()`` doesn't mutate it — so capturing before is
-                # equivalent to capturing after, and means we still have
-                # something to log even if ``run()`` raises before it
-                # would otherwise be called. Defensive against
+                # Capture the activity's parameter summary before the
+                # run, so there is something to log even if ``run()``
+                # raises at once, and again after it (both emit paths):
+                # an activity may add what it read back from the
+                # hardware during the run (GIS Deposition records the
+                # scan readbacks). Defensive against
                 # ``parameter_summary`` itself raising; see the helper.
                 params = _safe_parameter_summary(activity)
 
@@ -550,6 +548,7 @@ class _WorkflowWorker(QObject):
                     )
                 except Exception as exc:
                     activity_duration = time.monotonic() - t0_activity
+                    params = _safe_parameter_summary(activity) or params
                     # Uncaught-raise fallback (activities that catch
                     # their own errors go through
                     # ``report_activity_exception`` instead). The bar
@@ -583,6 +582,7 @@ class _WorkflowWorker(QObject):
                     break
 
                 activity_duration = time.monotonic() - t0_activity
+                params = _safe_parameter_summary(activity) or params
                 self.activityFinished.emit(
                     activity_id, instance_id, result.value,
                     activity_duration,

@@ -178,7 +178,7 @@ def _check(
     tol_xyz_m: float,
     tol_angle_rad: float,
     coordinate_system: Optional[str] = None,
-) -> None:
+) -> Any:
     """Read the position once; log the deviations; enforce listed axes.
 
     ``wants`` maps the axes this stage commanded to their targets, in
@@ -187,7 +187,7 @@ def _check(
     call, e.g.
     ``Stage arrival (xyzr): dx=+0.3µm dy=-168.2µm dz=+0.1µm dr=+0.00° [checked: r]``.
     Raises :class:`StageMoveShortfall` for the first enforced axis out
-    of tolerance.
+    of tolerance; returns the position read back otherwise.
     """
     if coordinate_system is None:
         reached = stage.current_position
@@ -216,6 +216,7 @@ def _check(
     )
     if shortfall is not None:
         raise shortfall
+    return reached
 
 
 def verify_arrival(
@@ -225,16 +226,17 @@ def verify_arrival(
     axes: str = "xyzrt",
     tolerance_xyz_m: Optional[float] = None,
     tolerance_angle_deg: Optional[float] = None,
-) -> None:
+) -> Any:
     """Arrival check for the axes in ``axes`` against ``target``.
 
     Logs the deviation of every axis in ``axes`` and raises
     :class:`StageMoveShortfall` for the first one that is both listed
     in ``defaults.STAGE_MOVE_ARRIVAL_CHECK_AXES`` and out of tolerance.
+    Returns the position read back.
     """
     tol_xyz, tol_angle = _tolerances(tolerance_xyz_m, tolerance_angle_deg)
     wants = {axis: getattr(target, axis) for axis in _AXES if axis in axes}
-    _check(stage, wants, tol_xyz_m=tol_xyz, tol_angle_rad=tol_angle)
+    return _check(stage, wants, tol_xyz_m=tol_xyz, tol_angle_rad=tol_angle)
 
 
 def _say(on_status: Optional[StatusCallback], text: str) -> None:
@@ -255,14 +257,20 @@ def _tilt_to(
     on_status: Optional[StatusCallback],
     tol_xyz_m: float,
     tol_angle_rad: float,
+    current_tilt: Optional[float] = None,
+    also: Optional[Dict[str, float]] = None,
 ) -> bool:
     """Tilt to ``tilt_rad`` unless already there; arrival-checked.
 
+    ``current_tilt`` is the tilt read a moment ago, when the caller has
+    it, so the stage is not read again to decide; ``also`` maps other
+    axes to their targets, checked in the same readback as the tilt.
     Returns True when a tilt move was commanded, False when the stage
     was already within tolerance.
     """
-    current = float(stage.current_position.t)
-    if angle_delta_rad(current, tilt_rad) <= tol_angle_rad:
+    if current_tilt is None:
+        current_tilt = float(stage.current_position.t)
+    if angle_delta_rad(current_tilt, tilt_rad) <= tol_angle_rad:
         logger.info(
             "Stage tilt already at %.2f°; no tilt move needed",
             math.degrees(tilt_rad),
@@ -270,7 +278,9 @@ def _tilt_to(
         return False
     _say(on_status, f"Tilting stage to {_deg_text(tilt_rad)}°...")
     stage.absolute_move(stage.make_position(t=tilt_rad))
-    _check(stage, {"t": tilt_rad}, tol_xyz_m=tol_xyz_m, tol_angle_rad=tol_angle_rad)
+    wants = dict(also or {})
+    wants["t"] = tilt_rad
+    _check(stage, wants, tol_xyz_m=tol_xyz_m, tol_angle_rad=tol_angle_rad)
     return True
 
 
@@ -387,8 +397,8 @@ def staged_move(
             return True
         return False
 
-    def verify(axes: str) -> None:
-        verify_arrival(
+    def verify(axes: str) -> Any:
+        return verify_arrival(
             stage, target, axes=axes,
             tolerance_xyz_m=tol_xyz, tolerance_angle_deg=math.degrees(tol_angle),
         )
@@ -417,12 +427,15 @@ def staged_move(
     stage.absolute_move(stage.make_position(
         x=target.x, y=target.y, z=target.z, r=target.r,
     ))
-    verify("xyzr")
+    reached = verify("xyzr")
     if stopped():
         return False
+    # The tilt stage reuses the readback above to decide whether to
+    # tilt, and checks all five axes in its own single readback.
     _tilt_to(
         stage, target.t, on_status=on_status,
         tol_xyz_m=tol_xyz, tol_angle_rad=tol_angle,
+        current_tilt=float(reached.t),
+        also={"x": target.x, "y": target.y, "z": target.z, "r": target.r},
     )
-    verify("xyzrt")
     return True

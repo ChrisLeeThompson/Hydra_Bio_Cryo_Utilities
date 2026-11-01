@@ -44,6 +44,10 @@ class HardwareSnapshot:
             working distance. See
             ``microscope.specimen.stage.is_linked`` in the
             AutoScript reference.
+        sem_optical_mode: The SEM's optical mode (xT's SEM mode) as
+            AutoScript names it, e.g. ``"Standard"``; ``""`` when the
+            read failed, which the SEM mode check treats as unknown
+            and passes.
     """
     stage_x_m: float
     stage_y_m: float
@@ -51,13 +55,19 @@ class HardwareSnapshot:
     stage_r_rad: float
     stage_t_rad: float
     stage_is_linked: bool
+    sem_optical_mode: str = ""
 
 
-def gather_snapshot(microscope: MicroscopeClientLike) -> HardwareSnapshot:
+def gather_snapshot(
+    microscope: MicroscopeClientLike, *, with_sem_mode: bool = False,
+) -> HardwareSnapshot:
     """Read hardware state into a :class:`HardwareSnapshot`.
 
-    One stage position read, one is-linked read — done once per
-    orchestrator pass and shared across all checks. Defensive
+    One stage position read and one is-linked read — done once per
+    orchestrator pass and shared across all checks — plus one SEM mode
+    read when ``with_sem_mode`` is set (the Cryo Prep workflow sets it
+    only when an enabled GIS Deposition scans with the SEM, the one
+    case :class:`SEMModeCheck` runs). Defensive
     ``float`` / ``bool`` casts protect against any SDK quirks
     (e.g., numpy scalars on the real facade); they're cheap and
     keep the snapshot's field types predictable.
@@ -65,13 +75,26 @@ def gather_snapshot(microscope: MicroscopeClientLike) -> HardwareSnapshot:
     Args:
         microscope: The microscope client (real or simulated).
             Must expose ``stage.current_position`` and
-            ``stage.is_linked``.
+            ``stage.is_linked``, and ``electron_beam.optical_mode``
+            when ``with_sem_mode`` is set.
+        with_sem_mode: Read the SEM optical mode too.
 
     Returns:
         A fresh :class:`HardwareSnapshot` reflecting the
         hardware state at this call site.
     """
     pos = microscope.stage.current_position
+    # The SEM mode is advisory (an ASK_CONFIRM check): a failed read
+    # must not refuse a Start the stage reads would have allowed.
+    sem_optical_mode = ""
+    if with_sem_mode:
+        try:
+            sem_optical_mode = str(microscope.electron_beam.optical_mode)
+        except Exception:
+            logger.warning(
+                "gather_snapshot: SEM optical mode read failed; the SEM "
+                "mode check will pass", exc_info=True,
+            )
     snapshot = HardwareSnapshot(
         stage_x_m=float(pos.x),
         stage_y_m=float(pos.y),
@@ -79,6 +102,7 @@ def gather_snapshot(microscope: MicroscopeClientLike) -> HardwareSnapshot:
         stage_r_rad=float(pos.r),
         stage_t_rad=float(pos.t),
         stage_is_linked=bool(microscope.stage.is_linked),
+        sem_optical_mode=sem_optical_mode,
     )
     logger.debug("gather_snapshot: %r", snapshot)
     return snapshot

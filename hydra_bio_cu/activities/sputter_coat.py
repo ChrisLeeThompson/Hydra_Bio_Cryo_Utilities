@@ -24,12 +24,11 @@ Cryo Prep workflows on Hydra Bio systems (``prepare()`` /
    frame. The coater returns the stage here; nothing moves it back
    afterwards.
 5. Home the sputter coater if not already homed (uninterruptible).
-6. Set ion species (plasma gas).
-7. Turn on the ion beam.
-8. Set ion beam high voltage to the sputter coat HV (12 kV).
-9. Set ion beam current and sputter coater current to matching values.
-10. Run the sputter (uninterruptible; capped in simulation mode).
-11. Run the chamber recovery (interruptible per-second loop).
+6. Set up the ion beam: species, on, 12 kV, the beam current — the
+   sequence shared with Scan During Deposition (``beam_setup``).
+7. Set the sputter coater current to the same value.
+8. Run the sputter (uninterruptible; capped in simulation mode).
+9. Run the chamber recovery (interruptible per-second loop).
 
 Steps 2–4 run only when the activity was given a stage position to
 take (``rotation_deg``) or a holder; the Cryo Prep workflow always
@@ -57,14 +56,17 @@ from __future__ import annotations
 import logging
 import math
 import threading
-import time
 from typing import Any, Dict, List, Optional
 
 from .. import defaults
-from ..microscope.holder import select_holder
+from ..microscope.holder import (
+    SHORTFALL_HOLDER_HINT,
+    HolderSwitchAborted,
+    reach_holder,
+)
 from ..microscope.ion_beam_ops import IonBeamOpsLike, resolve_plasma_gas_enum
 from ..microscope.sputter_ops import SputterOpsLike
-from ..microscope.stage_moves import rotate_to, tilt_to_zero
+from ..microscope.stage_moves import StageMoveShortfall, rotate_to, tilt_to_zero
 from ..microscope.stage_ops import StageOpsLike
 from ..pre_start_checks import PreStartCheck
 from ..pre_start_checks.checks import StagePositionWithinSafeRangeCheck
@@ -76,6 +78,7 @@ from .base import (
     report_activity_exception,
     report_indeterminate,
 )
+from .beam_setup import prepare_ion_beam
 
 logger = logging.getLogger(__name__)
 
@@ -90,33 +93,6 @@ _GRID_LISTS: List[List[int]] = [
     [1, 2],
 ]
 _GRID_LABELS: List[str] = ["Grid 1", "Grid 2", "Grids 1 and 2"]
-
-
-def _format_ion_current(value_a: float) -> str:
-    """Format an ion beam current value for user-facing display.
-
-    Picks a magnitude-appropriate unit prefix so the rendered string
-    matches microscopy convention (the catalog's curated display
-    strings in :data:`defaults.SPUTTER_ION_SPECIES` follow the same
-    rules — though with bespoke decimal counts per entry rather than
-    the uniform per-unit rule used here).
-
-    * ``value >= 1 µA``            → ``"0.12 µA"`` etc., two decimal places.
-    * ``1 nA <= value <  1 µA``    → ``"70.0 nA"`` etc., one decimal place.
-    * ``value < 1 nA``             → ``"1.00e-10 A"`` (scientific) as a
-                                     defensive fallback for unexpected
-                                     values; not reached with any
-                                     catalog-driven value today.
-
-    Used by the user-facing status emit just before the activity sets
-    the beam current. Log lines and JSONL records continue to use the
-    raw amperes value for precision.
-    """
-    if value_a >= 1e-6:
-        return f"{value_a * 1e6:.2f} µA"
-    if value_a >= 1e-9:
-        return f"{value_a * 1e9:.1f} nA"
-    return f"{value_a:.2e} A"
 
 
 class SputterCoatService(ActivityService):
@@ -274,7 +250,7 @@ class SputterCoatService(ActivityService):
         # at activity start and let the bar ride in indeterminate
         # mode until chamber recovery's per-second loop takes over
         # (which is the one phase we *can* report determinate
-        # progress for, because it's our own time.sleep loop).
+        # progress for, because it's our own timed loop).
         report_indeterminate(on_progress)
 
         # ---------------------------------------------------------------
@@ -310,11 +286,21 @@ class SputterCoatService(ActivityService):
 
         if self._required_holder:
             try:
-                select_holder(
+                reach_holder(
                     self._stage, self._required_holder,
                     should_abort=stop_event.is_set,
                     on_status=on_status,
                 )
+            except HolderSwitchAborted:
+                logger.info("%s: stopped during the holder selection", log_prefix)
+                return ActivityResult.STOP
+            except StageMoveShortfall as exc:
+                # The tilt to 0° before the switch stopped short.
+                logger.warning("%s: %s", log_prefix, SHORTFALL_HOLDER_HINT)
+                report_activity_exception(
+                    on_status, log_prefix, status_prefix, "tilt to zero", exc,
+                )
+                return ActivityResult.EXCEPTION
             except Exception as exc:
                 report_activity_exception(
                     on_status, log_prefix, status_prefix,
@@ -366,73 +352,28 @@ class SputterCoatService(ActivityService):
             return ActivityResult.STOP
 
         # ---------------------------------------------------------------
-        # Set ion species.
+        # Ion beam: species, on, high voltage, current — the sequence
+        # shared with Scan During Deposition (see beam_setup).
         # ---------------------------------------------------------------
-        on_status(f"Setting PFIB species to {species_name}...")
+        early = prepare_ion_beam(
+            self._ion_beam,
+            species_name=species_name,
+            species_value=species_value,
+            high_voltage_v=defaults.SPUTTER_HIGH_VOLTAGE_V,
+            current_a=self._ion_current_a,
+            stop_event=stop_event, on_status=on_status,
+            log_prefix=log_prefix, status_prefix=status_prefix,
+        )
+        if early is not None:
+            return early
+
+        # The sputter coater takes the same current as the beam.
         try:
-            self._ion_beam.plasma_gas = species_value
-        except Exception as exc:
-            report_activity_exception(
-                on_status, log_prefix, status_prefix,
-                "setting ion species", exc,
-            )
-            return ActivityResult.EXCEPTION
-
-        if stop_event.is_set():
-            return ActivityResult.STOP
-
-        # ---------------------------------------------------------------
-        # Turn on ion beam.
-        # ---------------------------------------------------------------
-        on_status("Turning on ion beam...")
-        try:
-            self._ion_beam.turn_on()
-        except Exception as exc:
-            report_activity_exception(
-                on_status, log_prefix, status_prefix,
-                "turning on ion beam", exc,
-            )
-            return ActivityResult.EXCEPTION
-
-        if stop_event.is_set():
-            return ActivityResult.STOP
-
-        # ---------------------------------------------------------------
-        # Set ion beam high voltage.
-        #
-        # On Hydra Bio with the MicroSputter, the sputter HV is
-        # effectively fixed at 12 kV — but it is set explicitly in
-        # case something else changed it earlier in the user's
-        # session.
-        # ---------------------------------------------------------------
-        on_status(f"Setting PFIB high voltage to "
-                  f"{defaults.SPUTTER_HIGH_VOLTAGE_V / 1000:.0f} kV...")
-        try:
-            self._ion_beam.high_voltage = defaults.SPUTTER_HIGH_VOLTAGE_V
-        except Exception as exc:
-            report_activity_exception(
-                on_status, log_prefix, status_prefix,
-                "setting high voltage", exc,
-            )
-            return ActivityResult.EXCEPTION
-
-        if stop_event.is_set():
-            return ActivityResult.STOP
-
-        # ---------------------------------------------------------------
-        # Set beam current — both ion_beam and sputter_coater receive
-        # the same value. AutoScript snaps to the nearest available
-        # current for the active species, so we don't need to look up
-        # the species-specific available list ourselves.
-        # ---------------------------------------------------------------
-        on_status(f"Setting beam current to {_format_ion_current(self._ion_current_a)}...")
-        try:
-            self._ion_beam.beam_current = self._ion_current_a
             self._sputter.current = self._ion_current_a
         except Exception as exc:
             report_activity_exception(
                 on_status, log_prefix, status_prefix,
-                "setting beam current", exc,
+                "setting sputter coater current", exc,
             )
             return ActivityResult.EXCEPTION
 
@@ -480,7 +421,9 @@ class SputterCoatService(ActivityService):
                         "%s: cancelled during recovery", log_prefix,
                     )
                     return ActivityResult.STOP
-                time.sleep(1)
+                # Wait on the stop event rather than sleeping, so a
+                # Stop press is honoured at once.
+                stop_event.wait(1)
                 on_progress(i, self._chamber_recovery_s)
 
         on_status(f"Sputter coat ({grid_label}) complete")

@@ -18,7 +18,7 @@ import "../Dialogs"
 // Backend interaction:
 //
 //   • Add Position    — opens a name dialog; on accept, calls
-//                       appController.stagePositions.add_from_current(name).
+//                       appController.stagePositions.add_from_current(name, holder).
 //                       The controller reads the live stage position and
 //                       the selected holder and appends a row. A holder
 //                       outside SUPPORTED_HOLDERS opens "Holder Not
@@ -39,7 +39,7 @@ import "../Dialogs"
 //                       hosting this component drives the parent
 //                       ActivityContainer's activityState in response.
 //   • Update Position — opens a confirm dialog; on accept, calls
-//                       appController.stagePositions.update_from_current(index).
+//                       appController.stagePositions.update_from_current(index, holder).
 //                       The controller re-reads the stage and the holder
 //                       and overwrites both; name and id are preserved.
 //                       Same unsupported-holder check as Add Position.
@@ -112,14 +112,21 @@ GroupBox {
         holderNotSupportedDialog.open()
     }
 
+    // The holder read for the Add / Update dialog, passed to the save
+    // so the holder is read once per click.
+    property string _holderForSave: ""
+
     // True (and the dialog opened) when the selected holder cannot be
     // saved with a position — checked before the Add / Update dialogs
     // so the operator doesn't type a name for nothing.
     function _refuseUnsupportedHolder() {
-        const holder = appController.stagePositions.unsupported_holder()
-        if (holder === "") return false
-        root._showHolderNotSupported(holder)
-        return true
+        const check = appController.stagePositions.holder_check()
+        if (!check.ok) {
+            root._showHolderNotSupported(check.holder)
+            return true
+        }
+        root._holderForSave = check.holder
+        return false
     }
 
     Layout.fillWidth: true
@@ -322,7 +329,7 @@ GroupBox {
         title: "Add Position"
         onAcceptedName: (name) => {
             if (appController.stagePositions) {
-                appController.stagePositions.add_from_current(name)
+                appController.stagePositions.add_from_current(name, root._holderForSave)
             }
         }
     }
@@ -352,7 +359,7 @@ GroupBox {
         title: Strings.stageUpdatePositionTitle
         onAccepted: {
             if (appController.stagePositions) {
-                appController.stagePositions.update_from_current(root._selectedIndex)
+                appController.stagePositions.update_from_current(root._selectedIndex, root._holderForSave)
             }
         }
     }

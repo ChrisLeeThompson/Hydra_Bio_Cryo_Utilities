@@ -10,8 +10,9 @@ gas change can shift the valid HV / beam-current ranges, so those are
 written only after the gas; on/off goes last because the beam can be
 toggled regardless of the other values. Capture is always whole;
 restore is selective via two required flags, ``restore_species``
-(plasma gas) and ``restore_beam_electrical`` (HV, beam current, on/off),
-with the order preserved whichever groups are enabled. Restoring only
+(plasma gas) and ``restore_beam_electrical`` (HV, beam current, and
+on/off unless ``restore_on_off`` says otherwise), with the order
+preserved whichever groups are enabled. Restoring only
 the electrical group writes the captured HV / current against the
 current gas; AutoScript snaps beam current to the nearest valid preset.
 
@@ -227,6 +228,7 @@ class PFIBConditionsRecorder:
         *,
         restore_species: bool,
         restore_beam_electrical: bool,
+        restore_on_off: Optional[bool] = None,
         should_abandon: Callable[[], bool] = lambda: False,
     ) -> List[RestoreFailure]:
         """Restore selected ion beam state from a captured snapshot.
@@ -239,6 +241,11 @@ class PFIBConditionsRecorder:
         * ``restore_beam_electrical`` — restore ``high_voltage``,
           ``beam_current``, and ``is_on`` (the beam's electrical
           state; on/off is grouped here — see the module docstring).
+        * ``restore_on_off`` — when given, whether ``is_on`` is
+          restored with the electrical group. The Cryo Prep workflow
+          passes False on a stopped or failed run: voltage and current
+          come back on every exit path, but the source is never turned
+          on after a failure (ADR 0005).
 
         The canonical restore order (gas → HV → current → on/off) is
         preserved regardless of which groups are enabled: gas (if
@@ -256,15 +263,17 @@ class PFIBConditionsRecorder:
         readback verification for the species switch and beam-on, one
         gated ``turn_on`` retry — per the module-docstring policy.
 
-        Called from the workflow runner's ``_after_run`` after a fully
-        successful run — a stopped, failed, or aborted run skips the
-        restore entirely (see :meth:`CPWorkflow._after_run`) — with
-        the flags mapped from the run's settings snapshot.
+        Called from the workflow runner's ``_after_run`` (see
+        :meth:`CPWorkflow._after_run`) with the flags mapped from the
+        run's settings snapshot and its exit path.
         """
+        if restore_on_off is None:
+            restore_on_off = restore_beam_electrical
         logger.info(
             "PFIB conditions restoring "
-            "(species=%s, beam_electrical=%s): %r",
-            restore_species, restore_beam_electrical, snapshot,
+            "(species=%s, beam_electrical=%s, on_off=%s): %r",
+            restore_species, restore_beam_electrical, restore_on_off,
+            snapshot,
         )
 
         failures: List[RestoreFailure] = []
@@ -329,12 +338,18 @@ class PFIBConditionsRecorder:
                 ))
 
             # On/off state last.
-            if self._abandoned(should_abandon, failures,
-                               "before beam on/off"):
-                return failures
-            self._restore_beam_on_off(
-                snapshot.is_on, should_abandon, species_verified, failures,
-            )
+            if restore_on_off:
+                if self._abandoned(should_abandon, failures,
+                                   "before beam on/off"):
+                    return failures
+                self._restore_beam_on_off(
+                    snapshot.is_on, should_abandon, species_verified,
+                    failures,
+                )
+            else:
+                logger.info(
+                    "PFIB restore: beam on/off left as it is (success-only)"
+                )
 
         if failures:
             logger.warning(

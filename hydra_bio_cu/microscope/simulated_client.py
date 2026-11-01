@@ -6,6 +6,7 @@ from typing import Optional
 
 from .electron_beam_ops import SimulatedElectronBeamOps
 from .gis_ops import SimulatedGISOps
+from .imaging_ops import SimulatedImagingOps
 from .ion_beam_ops import SimulatedIonBeamOps
 from .sputter_ops import SimulatedSputterOps
 from .stage_ops import SimulatedStageOps
@@ -34,6 +35,7 @@ class SimulatedMicroscopeClient:
         self._stage: Optional[SimulatedStageOps] = None
         self._electron_beam: Optional[SimulatedElectronBeamOps] = None
         self._ion_beam: Optional[SimulatedIonBeamOps] = None
+        self._imaging: Optional[SimulatedImagingOps] = None
         self._sputter_coater: Optional[SimulatedSputterOps] = None
 
     # --- State -------------------------------------------------------------
@@ -76,6 +78,11 @@ class SimulatedMicroscopeClient:
         return self._ion_beam
 
     @property
+    def imaging(self) -> SimulatedImagingOps:
+        self._require_connected()
+        return self._imaging
+
+    @property
     def sputter_coater(self) -> SimulatedSputterOps:
         self._require_connected()
         return self._sputter_coater
@@ -96,6 +103,7 @@ class SimulatedMicroscopeClient:
         self._stage = SimulatedStageOps()
         self._electron_beam = SimulatedElectronBeamOps()
         self._ion_beam = SimulatedIonBeamOps()
+        self._imaging = SimulatedImagingOps()
         self._sputter_coater = SimulatedSputterOps()
         self._connected = True
         self._host = "simulated"
@@ -108,6 +116,7 @@ class SimulatedMicroscopeClient:
         self._stage = None
         self._electron_beam = None
         self._ion_beam = None
+        self._imaging = None
         self._sputter_coater = None
         self._connected = False
         self._host = ""

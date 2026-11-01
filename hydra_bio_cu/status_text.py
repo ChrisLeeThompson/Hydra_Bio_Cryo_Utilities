@@ -10,6 +10,7 @@ single-line exception summary.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 SEE_LOG = "(see console log)"
 
@@ -47,6 +48,30 @@ def shorten(text: str, limit: int = MAX_STATUS_CHARS) -> str:
             head = flat[: -len(SEE_LOG)].rstrip()
             return f"{shorten(head, head_limit)} {SEE_LOG}"
     return flat[: limit - 1].rstrip() + "…"
+
+
+def format_beam_current(value_a: Any) -> str:
+    """Format a beam current (amperes) for status text and the session log.
+
+    Picks the SI prefix xT uses, the one that gives a value between 0.1
+    and 100, with two significant digits: ``"1.6 pA"``, ``"70 nA"``,
+    ``"0.12 µA"``. A non-numeric value (a hand-edited log) falls back to
+    its string form. Log lines and session-log records keep the raw
+    amperes value.
+    """
+    try:
+        a = float(value_a)
+    except (TypeError, ValueError):
+        return str(value_a)
+    def digits(m: float) -> str:
+        # Two significant digits below 10, three above, never an exponent.
+        return f"{m:.3g}" if abs(m) >= 10 else f"{m:.2g}"
+
+    for scale, unit in ((1e-3, "mA"), (1e-6, "µA"), (1e-9, "nA")):
+        m = round(a / scale, 9)
+        if abs(m) >= 0.1:
+            return f"{digits(m)} {unit}"
+    return f"{digits(round(a / 1e-12, 9))} pA"
 
 
 def failure_status(prefix: str, phase: str) -> str:

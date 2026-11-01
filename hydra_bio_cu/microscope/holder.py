@@ -22,6 +22,7 @@ import time
 from typing import Callable, Optional
 
 from .. import defaults
+from .stage_moves import tilt_to_zero
 from .stage_ops import StageOpsLike
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,15 @@ class HolderSwitchError(RuntimeError):
     """A holder selection did not take effect (override, timeout, abort)."""
 
 
+class HolderSwitchAborted(HolderSwitchError):
+    """A holder selection cut short by a stop request.
+
+    Raised while the readback still mismatches; callers map it to a
+    stop (an activity returns STOP, a cleanup reports "abandoned")
+    rather than to a hardware failure.
+    """
+
+
 def select_holder(
     stage: StageOpsLike,
     name: str,
@@ -68,21 +78,25 @@ def select_holder(
     timeout_s: float = defaults.HOLDER_SWITCH_TIMEOUT_S,
     poll_s: float = defaults.HOLDER_SWITCH_POLL_S,
     settle_s: float = defaults.HOLDER_SWITCH_SETTLE_S,
+    current: Optional[str] = None,
 ) -> bool:
     """Select holder ``name`` and verify that it took effect.
 
     Returns True when a switch was commanded and verified, False when
     ``name`` was already selected (nothing sent, no status). Raises
-    :class:`HolderSwitchError` when the readback never matches within
-    ``timeout_s``, reverts within ``settle_s`` after matching, or
-    ``should_abort()`` turns true while the readback still mismatches.
-    During the settle window a stop request only cuts the wait short;
-    the final readback still decides. Hardware read/write failures
-    propagate as whatever the ops layer raised. ``on_status`` receives
-    "Selecting holder: <name>..." only when a switch is commanded.
+    :class:`HolderSwitchAborted` when ``should_abort()`` turns true
+    while the readback still mismatches, and :class:`HolderSwitchError`
+    when the readback never matches within ``timeout_s`` or reverts
+    within ``settle_s`` after matching. During the settle window a stop
+    request only cuts the wait short; the final readback still decides.
+    Hardware read/write failures propagate as whatever the ops layer
+    raised. ``on_status`` receives "Selecting holder: <name>..." only
+    when a switch is commanded. ``current`` is the holder read a moment
+    ago, when the caller has it, so it is not read twice.
     """
     name = str(name)
-    current = stage.holder
+    if current is None:
+        current = stage.holder
     if current == name:
         logger.info("Holder %r already selected; no switch needed", name)
         return False
@@ -98,7 +112,7 @@ def select_holder(
         if readback == name:
             break
         if should_abort is not None and should_abort():
-            raise HolderSwitchError(
+            raise HolderSwitchAborted(
                 f"holder switch to {name!r} interrupted (reads {readback!r})"
             )
         if time.monotonic() >= deadline:
@@ -128,4 +142,45 @@ def select_holder(
             f"after selecting {name!r}"
         )
     logger.info("Holder switch verified: %r", name)
+    return True
+
+
+def reach_holder(
+    stage: StageOpsLike,
+    name: str,
+    *,
+    should_abort: Optional[Callable[[], bool]] = None,
+    on_status: Optional[Callable[[str], None]] = None,
+    **select_kwargs: float,
+) -> bool:
+    """Select holder ``name``, tilting the stage flat first when it changes.
+
+    The sequence every holder change in the app uses: a holder is only
+    ever switched while the stage is at 0° tilt, whatever the Zero Tilt
+    Before Stage Moves setting says, because Microscope Control may
+    refuse the switch at a tilt the new holder does not permit, or
+    accept it with the stage outside the new holder's limits. Returns
+    True when a switch was commanded (the stage is then flat), False
+    when ``name`` was already selected (nothing moves, no status).
+
+    Raises :class:`StageMoveShortfall` when the tilt stops short,
+    :class:`HolderSwitchAborted` when ``should_abort()`` turns true
+    after the tilt or during the switch, and :class:`HolderSwitchError`
+    as :func:`select_holder` does. ``select_kwargs`` are the timing
+    arguments of :func:`select_holder`.
+    """
+    name = str(name)
+    current = str(stage.holder)
+    if current == name:
+        logger.info("Holder %r already selected; no tilt, no switch", name)
+        return False
+    tilt_to_zero(stage, on_status=on_status)
+    if should_abort is not None and should_abort():
+        raise HolderSwitchAborted(
+            f"holder switch to {name!r} interrupted before it was commanded"
+        )
+    select_holder(
+        stage, name, should_abort=should_abort, on_status=on_status,
+        current=current, **select_kwargs,
+    )
     return True

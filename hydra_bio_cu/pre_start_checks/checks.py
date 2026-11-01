@@ -5,7 +5,7 @@ from the activity's perspective. Checks are pure functions of a
 :class:`HardwareSnapshot`; see
 :mod:`hydra_bio_cu.pre_start_checks.snapshot`.
 
-Three checks today:
+Four checks today:
 
 * :class:`ZLinkedToFreeWorkingDistanceCheck` — hard precondition
   (REFUSE on failure). Required by GIS Deposition.
@@ -15,6 +15,10 @@ Three checks today:
 * :class:`HolderPositionsCheck` — reminder (always ASK_CONFIRM)
   listing GIS Deposition positions saved with a holder that asks
   first. Added by the Cryo Prep workflow when there are any.
+* :class:`SEMModeCheck` — ASK_CONFIRM when a Scan During Deposition
+  with the SEM will switch the SEM out of its current mode. Added by
+  the Cryo Prep workflow when an enabled GIS Deposition scans with
+  the SEM.
 
 The holder check takes its data in the constructor (the positions and
 the holder read at Start) rather than from the snapshot.
@@ -190,5 +194,33 @@ class HolderPositionsCheck(PreStartCheck):
             title="GIS Deposition changes the holder\n",
             message=holder_positions_message(
                 self._entries, self._start_holder,
+            ),
+        )
+
+
+class SEMModeCheck(PreStartCheck):
+    """Ask before an SEM scan switches the SEM to mode 1.
+
+    Only mode 1 reaches the field widths a Scan During Deposition
+    uses, so the activity switches to it and never switches back. The
+    column reports mode 1 under one of ``defaults.SCAN_SEM_MODE_1_NAMES``
+    ("FieldFree" on the Hydra's Elstar column). When the SEM is in
+    another mode at Start the operator confirms; an unreadable mode
+    (``""``) passes. Added by the
+    Cryo Prep workflow when an enabled GIS Deposition scans with the
+    SEM; not declared by the activity class, so the mid-run re-check
+    never evaluates it.
+    """
+
+    def evaluate(self, snapshot: HardwareSnapshot) -> PreStartCheckResult:
+        mode = snapshot.sem_optical_mode
+        if not mode or mode in defaults.SCAN_SEM_MODE_1_NAMES:
+            return PreStartCheckResult(outcome=PreStartCheckOutcome.PASS)
+        return PreStartCheckResult(
+            outcome=PreStartCheckOutcome.ASK_CONFIRM,
+            title="SEM scan changes the SEM mode\n",
+            message=(
+                f"The SEM is in {mode} mode. The SEM scan switches the SEM "
+                "to mode 1. It stays in mode 1 after the run."
             ),
         )

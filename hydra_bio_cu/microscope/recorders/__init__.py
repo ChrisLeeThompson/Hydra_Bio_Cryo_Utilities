@@ -20,6 +20,14 @@ This package currently contains:
   when the "Move Stage To Original Position" setting is enabled, to
   return the stage to where the session began after a successful
   run.
+* :mod:`sem_conditions` — captures the SEM's high voltage and beam
+  current. Used by the Cryo Prep workflow runner when the "Restore
+  SEM Voltage and Current" setting is enabled; restored on every
+  exit path.
+* :mod:`scan_conditions` — captures the active quad, the devices in
+  the SEM and FIB quads, and both beams' field width, resolution and
+  dwell. Used by the Cryo Prep workflow runner when a GIS Deposition
+  scans; restored on every exit path, with no setting.
 
 Recorders are constructed with the narrow ops Protocol they
 operate on (e.g. :class:`IonBeamOps`), not the full microscope

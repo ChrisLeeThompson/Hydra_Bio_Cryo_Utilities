@@ -49,6 +49,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtQml import QJSValue
 
+from ..status_text import format_beam_current
 from .model import SessionLogModel
 from .persistence import append_record, atomic_rewrite, load_all
 from .reconciliation import Session, reconcile
@@ -92,31 +93,6 @@ def _now_iso_local() -> str:
     Format example: ``"2026-05-19T14:32:17"``.
     """
     return datetime.now().isoformat(timespec="seconds")
-
-
-def _format_ion_current(amperes: Any) -> str:
-    """Format an ion-beam current value in the most readable SI prefix.
-
-    PFIB beam currents typically run in the picoampere to nanoampere
-    range; raw amperes (3e-11 A) is unreadable. This formatter picks
-    the SI prefix that gives a value between 0.1 and 1000, so the user
-    sees ``"30 pA"`` rather than ``"3e-11 A"``.
-
-    Defensive against the params dict ever carrying a non-numeric
-    value here (corruption / hand-edit) — falls back to repr.
-    """
-    try:
-        a = float(amperes)
-    except (TypeError, ValueError):
-        return str(amperes)
-    abs_a = abs(a)
-    if abs_a < 1e-9:
-        return f"{a * 1e12:g} pA"
-    if abs_a < 1e-6:
-        return f"{a * 1e9:g} nA"
-    if abs_a < 1e-3:
-        return f"{a * 1e6:g} µA"
-    return f"{a:g} A"
 
 
 class SessionLog(QObject):
@@ -330,10 +306,14 @@ class SessionLog(QObject):
             "gis_deposition": "GIS Deposition",
             "gis_purge": "GIS Purge",
             "home_stage": "Home Stage",
-            # Synthetic record emitted when the end-of-run PFIB
-            # conditions restore fails or is abandoned (not a real
-            # activity — see CPWorkflow._after_run).
+            # Synthetic records emitted when an end-of-run restore
+            # fails or is abandoned (not real activities — see
+            # CPWorkflow._after_run).
             "pfib_restore": "PFIB Restore",
+            "sem_restore": "SEM Restore",
+            "scan_restore": "Scan Settings Restore",
+            "stage_restore": "Stage Restore",
+            "holder_restore": "Holder Restore",
         }
         if activity_id in known:
             return known[activity_id]
@@ -372,7 +352,7 @@ class SessionLog(QObject):
             if "ion_species" in params:
                 parts.append(str(params["ion_species"]))
             if "ion_current_a" in params:
-                parts.append(_format_ion_current(params["ion_current_a"]))
+                parts.append(format_beam_current(params["ion_current_a"]))
             if "duration_s" in params:
                 parts.append(f"{params['duration_s']} s")
             if params.get("chamber_recovery_s"):
@@ -389,6 +369,18 @@ class SessionLog(QObject):
                 parts.append(f"{params['duration_s']} s")
             if params.get("chamber_recovery_s"):
                 parts.append(f"recovery {params['chamber_recovery_s']} s")
+            # Scan During Deposition: the beam that scanned, its
+            # current and the scan time. The full settings and the
+            # readbacks stay in the JSONL record.
+            if params.get("scan_beam"):
+                scan = f"{params['scan_beam']} scan"
+                if "scan_current_a" in params:
+                    scan += f" at {format_beam_current(params['scan_current_a'])}"
+                # The time the scan actually ran, else the nominal time.
+                scan_s = params.get("scan_time_actual_s", params.get("scan_time_s"))
+                if scan_s is not None:
+                    scan += f", {scan_s} s"
+                parts.append(scan)
             return ", ".join(parts)
 
         if activity_id == "gis_purge":

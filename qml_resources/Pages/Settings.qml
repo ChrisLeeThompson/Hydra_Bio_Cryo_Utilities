@@ -235,14 +235,12 @@ Item {
 
                 // ---- Row 5: Restore PFIB Voltage and Current ----
                 //
-                // Restores the ion beam's electrical state — high voltage,
-                // beam current, and beam on/off — after all Cryo Prep
-                // activities complete successfully. A stopped or failed
-                // run leaves the beam as-is (see CPWorkflow._after_run).
-                // Beam on/off rides with this toggle (see
-                // PFIBConditionsRecorder), so word the label/tooltip to
-                // mention the on/off restore. Independent of the
-                // ion-species toggle below.
+                // Restores the PFIB's high voltage and beam current when a
+                // Cryo Prep run ends, on every exit path (ADR 0005). The
+                // beam's on/off state rides with this toggle but comes
+                // back only after a successful run (see
+                // PFIBConditionsRecorder and CPWorkflow._after_run).
+                // Independent of the ion-species toggle below.
 
                 ToolTippedLabel {
 
@@ -297,7 +295,34 @@ Item {
 
                 }
 
-                // ---- Row 7: Zero Tilt Before Stage Moves ----
+                // ---- Row 7: Restore SEM Voltage and Current ----
+                //
+                // Restores the SEM's high voltage and beam current when a
+                // Cryo Prep run ends, on every exit path (ADR 0005). Only
+                // a Scan During Deposition with the SEM changes them.
+
+                ToolTippedLabel {
+
+                    id: restoreOriginalSEMVoltageAndCurrentLabel
+                    Layout.row: 7
+                    Layout.column: 0
+                    text: "Restore SEM Voltage and Current"
+                    toolTipText: Strings.restoreOriginalSEMVoltageAndCurrentLabelTooltip
+                }
+
+                CheckBox {
+
+                    id: restoreOriginalSEMVoltageAndCurrentCheckBox
+                    Layout.row: 7
+                    Layout.column: 1
+                    Layout.alignment: Qt.AlignRight
+                    enabled: !appController.anyWorkflowRunning
+                    checked: appController.settings.restoreOriginalSEMVoltageAndCurrent
+                    onToggled: appController.settings.restoreOriginalSEMVoltageAndCurrent = checked
+
+                }
+
+                // ---- Row 8: Zero Tilt Before Stage Moves ----
                 //
                 // When checked, every move to a saved or captured position
                 // (GIS Deposition, Move To, Move Stage To Original Position)
@@ -310,7 +335,7 @@ Item {
                 ToolTippedLabel {
 
                     id: zeroTiltBeforeStageMovesLabel
-                    Layout.row: 7
+                    Layout.row: 8
                     Layout.column: 0
                     text: "Zero Tilt Before Stage Moves"
                     toolTipText: Strings.zeroTiltBeforeStageMovesLabelTooltip
@@ -319,7 +344,7 @@ Item {
                 CheckBox {
 
                     id: zeroTiltBeforeStageMovesCheckBox
-                    Layout.row: 7
+                    Layout.row: 8
                     Layout.column: 1
                     Layout.alignment: Qt.AlignRight
                     enabled: !appController.anyWorkflowRunning
@@ -328,12 +353,12 @@ Item {
 
                 }
 
-                // ---- Row 8: Move Stage To Original Position ----
+                // ---- Row 9: Move Stage To Original Position ----
 
                 ToolTippedLabel {
 
                     id: moveStageToOriginalPositionLabel
-                    Layout.row: 8
+                    Layout.row: 9
                     Layout.column: 0
                     text: "Move Stage To Original Position"
                     toolTipText: Strings.moveStageToOriginalPositionLabelTooltip
@@ -342,7 +367,7 @@ Item {
                 CheckBox {
 
                     id: moveStageToOriginalPositionCheckBox
-                    Layout.row: 8
+                    Layout.row: 9
                     Layout.column: 1
                     Layout.alignment: Qt.AlignRight
                     enabled: !appController.anyWorkflowRunning
@@ -351,12 +376,12 @@ Item {
 
                 }
 
-                // ---- Row 9: Reset Parameters For RT Prep Page ----
+                // ---- Row 10: Reset Parameters For RT Prep Page ----
 
                 ToolTippedLabel {
 
                     id: resetRTPrepParametersLabel
-                    Layout.row: 9
+                    Layout.row: 10
                     Layout.column: 0
                     text: "Reset RT Prep Parameters"
                     toolTipText: Strings.resetRTPrepParametersLabelTooltip
@@ -366,7 +391,7 @@ Item {
                 RoundButton {
 
                     id: resetRTPrepParametersButton
-                    Layout.row: 9
+                    Layout.row: 10
                     Layout.column: 1
                     Layout.alignment: Qt.AlignRight
                     text: "Reset RT Prep Parameters"
@@ -395,12 +420,12 @@ Item {
 
                 }
 
-                // ---- Row 10: Reset Parameters For Cryo Prep Page ----
+                // ---- Row 11: Reset Parameters For Cryo Prep Page ----
 
                 ToolTippedLabel {
 
                     id: resetCryoPrepParametersLabel
-                    Layout.row: 10
+                    Layout.row: 11
                     Layout.column: 0
                     text: "Reset Cryo Prep Parameters"
                     toolTipText: Strings.resetCryoPrepParametersLabelTooltip
@@ -410,7 +435,7 @@ Item {
                 RoundButton {
 
                     id: resetCryoPrepParametersButton
-                    Layout.row: 10
+                    Layout.row: 11
                     Layout.column: 1
                     Layout.alignment: Qt.AlignRight
                     text: "Reset Cryo Prep Parameters"
@@ -438,12 +463,12 @@ Item {
                     onClicked: appController.cryoActivities.reset_parameters()
                 }
 
-                // ---- Row 11: Session Log Size ----
+                // ---- Row 12: Session Log Size ----
 
                 ToolTippedLabel {
 
                     id: sessionLogSizeLabel
-                    Layout.row: 11
+                    Layout.row: 12
                     Layout.column: 0
                     text: "Session Log File Size"
                     toolTipText: Strings.sessionLogSizeLabelTooltip
@@ -453,7 +478,7 @@ Item {
                 Label {
 
                     id: sessionLogSizeValueLabel
-                    Layout.row: 11
+                    Layout.row: 12
                     Layout.column: 1
                     Layout.alignment: Qt.AlignRight
                     text: appController.sessionLog.formatFileSize(
@@ -463,12 +488,12 @@ Item {
 
                 }
 
-                // ---- Row 12: Clear Session Log ----
+                // ---- Row 13: Clear Session Log ----
 
                 ToolTippedLabel {
 
                     id: clearSessionLogLabel
-                    Layout.row: 12
+                    Layout.row: 13
                     Layout.column: 0
                     text: "Clear Session Log"
                     toolTipText: Strings.clearSessionLogLabelTooltip
@@ -478,7 +503,7 @@ Item {
                 RoundButton {
 
                     id: clearSessionLogButton
-                    Layout.row: 12
+                    Layout.row: 13
                     Layout.column: 1
                     Layout.alignment: Qt.AlignRight
                     text: "Clear Session Log"

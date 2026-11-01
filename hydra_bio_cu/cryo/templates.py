@@ -51,6 +51,7 @@ from typing import (
 
 from .. import defaults
 from ..stage_positions.positions_model import SavedStagePosition
+from . import scan_timing
 from .activity_records import (
     ACTIVITY_TYPE_GIS_DEPOSITION,
     ACTIVITY_TYPE_SPUTTER_COAT,
@@ -532,13 +533,121 @@ def _gis_record_from_template_dict(
         defaults.CHAMBER_RECOVERY_MAX_S,
         issues, "GIS Deposition chamber_recovery_s",
     )
+    scan = _scan_fields_from_template_dict(d, duration_s, issues)
     # instance_id minted fresh by default_factory — see Sputter for
-    # rationale.
+    # rationale. The record's own normalisation runs last: the loader
+    # above reports what it repaired, the record guarantees the result.
     return GISDepositionRecord(
         position_id=position_id,
         duration_s=duration_s,
         chamber_recovery_s=chamber_recovery_s,
+        **scan,
+    ).normalized()
+
+
+def _scan_fields_from_template_dict(
+    d: Dict[str, Any], duration_s: int, issues: List[str],
+) -> Dict[str, Any]:
+    """The Scan During Deposition fields of a GIS Deposition entry.
+
+    Missing fields take their defaults silently (a template written
+    before the scan existed loads with the scan off). Values outside
+    the catalogues fall back to the default with an issue; numeric
+    ranges are clamped with an issue. The timing rules are applied
+    last: a delay that leaves less than the minimum scan time shrinks
+    to fit, and the scan is switched off below the minimum duration.
+    """
+    scan_enabled = _coerce_bool(
+        d, "scan_enabled", defaults.SCAN_ENABLED_DEFAULT, issues,
     )
+    scan_beam = _coerce_choice(
+        d, "scan_beam", defaults.SCAN_BEAM_DEFAULT,
+        defaults.SCAN_BEAM_IDS, issues, "GIS Deposition scan_beam",
+    )
+    scan_ion_species_index = _clamp(
+        _coerce_int(
+            d, "scan_ion_species_index",
+            defaults.SCAN_ION_SPECIES_DEFAULT_INDEX, issues,
+        ),
+        0, len(defaults.PLASMA_GAS_SPECIES_NAMES) - 1,
+        issues, "GIS Deposition scan_ion_species_index",
+    )
+    scan_fib_current_a = _coerce_float(
+        d, "scan_fib_current_a", defaults.SCAN_FIB_CURRENT_DEFAULT_A, issues,
+    )
+    scan_sem_voltage_v = _coerce_float(
+        d, "scan_sem_voltage_v", defaults.SCAN_SEM_VOLTAGE_DEFAULT_V, issues,
+    )
+    if not any(
+        abs(scan_sem_voltage_v - entry["value"]) < 0.5
+        for entry in defaults.SCAN_SEM_VOLTAGES
+    ):
+        issues.append(
+            f"GIS Deposition scan_sem_voltage_v value {scan_sem_voltage_v!r} "
+            f"is not offered; using default "
+            f"{defaults.SCAN_SEM_VOLTAGE_DEFAULT_V}."
+        )
+        scan_sem_voltage_v = defaults.SCAN_SEM_VOLTAGE_DEFAULT_V
+    scan_sem_current_a = _coerce_float(
+        d, "scan_sem_current_a", defaults.SCAN_SEM_CURRENT_DEFAULT_A, issues,
+    )
+    scan_fib_hfw_m = _clamp_float(
+        _coerce_float(
+            d, "scan_fib_hfw_m", defaults.SCAN_FIB_HFW_DEFAULT_M, issues,
+        ),
+        defaults.SCAN_HFW_MIN_M, defaults.SCAN_FIB_HFW_MAX_M,
+        issues, "GIS Deposition scan_fib_hfw_m",
+    )
+    scan_sem_hfw_m = _clamp_float(
+        _coerce_float(
+            d, "scan_sem_hfw_m", defaults.SCAN_SEM_HFW_DEFAULT_M, issues,
+        ),
+        defaults.SCAN_HFW_MIN_M, defaults.SCAN_SEM_HFW_MAX_M,
+        issues, "GIS Deposition scan_sem_hfw_m",
+    )
+    scan_resolution = _coerce_choice(
+        d, "scan_resolution", defaults.SCAN_RESOLUTION_DEFAULT,
+        defaults.SCAN_RESOLUTION_VALUES, issues,
+        "GIS Deposition scan_resolution",
+    )
+    scan_dwell_s = _clamp_float(
+        _coerce_float(
+            d, "scan_dwell_s", defaults.SCAN_DWELL_DEFAULT_S, issues,
+        ),
+        defaults.SCAN_DWELL_MIN_S, defaults.SCAN_DWELL_MAX_S,
+        issues, "GIS Deposition scan_dwell_s",
+    )
+    scan_delay_s = _coerce_int(
+        d, "scan_delay_s", defaults.SCAN_DELAY_DEFAULT_S, issues,
+    )
+    scan_acb = _coerce_bool(d, "scan_acb", defaults.SCAN_ACB_DEFAULT, issues)
+    fitted = scan_timing.fit_scan_delay(duration_s, scan_delay_s)
+    if fitted != scan_delay_s:
+        issues.append(
+            f"GIS Deposition scan_delay_s value {scan_delay_s} adjusted to "
+            f"{fitted} to fit the {duration_s} s duration."
+        )
+        scan_delay_s = fitted
+    if scan_enabled and not scan_timing.scan_allowed(duration_s):
+        issues.append(
+            f"GIS Deposition scan switched off: the {duration_s} s duration "
+            f"is below the {defaults.SCAN_MIN_DURATION_S} s minimum for a scan."
+        )
+        scan_enabled = False
+    return {
+        "scan_enabled": scan_enabled,
+        "scan_beam": scan_beam,
+        "scan_ion_species_index": scan_ion_species_index,
+        "scan_fib_current_a": scan_fib_current_a,
+        "scan_sem_voltage_v": scan_sem_voltage_v,
+        "scan_sem_current_a": scan_sem_current_a,
+        "scan_fib_hfw_m": scan_fib_hfw_m,
+        "scan_sem_hfw_m": scan_sem_hfw_m,
+        "scan_resolution": scan_resolution,
+        "scan_dwell_s": scan_dwell_s,
+        "scan_delay_s": scan_delay_s,
+        "scan_acb": scan_acb,
+    }
 
 
 # --- Coercion / clamping helpers ----------------------------------------
@@ -607,6 +716,42 @@ def _coerce_float(
     return result
 
 
+def _coerce_bool(
+    d: Dict[str, Any], key: str, default: bool, issues: List[str],
+) -> bool:
+    """Bool counterpart to :func:`_coerce_int`: only a JSON bool is accepted."""
+    if key not in d:
+        return default
+    raw = d[key]
+    if isinstance(raw, bool):
+        return raw
+    issues.append(
+        f"Could not parse {key!r} value {raw!r} (expected true or false); "
+        f"using default {default}."
+    )
+    return default
+
+
+def _coerce_choice(
+    d: Dict[str, Any],
+    key: str,
+    default: str,
+    choices: List[str],
+    issues: List[str],
+    label: str,
+) -> str:
+    """Return ``d[key]`` when it names one of ``choices``; else default + issue."""
+    if key not in d:
+        return default
+    raw = d[key]
+    if isinstance(raw, str) and raw in choices:
+        return raw
+    issues.append(
+        f"{label} value {raw!r} is not offered; using default {default!r}."
+    )
+    return default
+
+
 def _clamp(
     value: int, lo: int, hi: int, issues: List[str], label: str,
 ) -> int:
@@ -619,6 +764,23 @@ def _clamp(
     if value > hi:
         issues.append(
             f"{label} value {value} clamped to maximum {hi}."
+        )
+        return hi
+    return value
+
+
+def _clamp_float(
+    value: float, lo: float, hi: float, issues: List[str], label: str,
+) -> float:
+    """Float counterpart to :func:`_clamp`."""
+    if value < lo:
+        issues.append(
+            f"{label} value {value!r} clamped to minimum {lo!r}."
+        )
+        return lo
+    if value > hi:
+        issues.append(
+            f"{label} value {value!r} clamped to maximum {hi!r}."
         )
         return hi
     return value

@@ -6,9 +6,10 @@ intention-revealing surface. Two implementations live side by side:
 * :class:`IonBeamOps` — real, backed by ``SdbMicroscopeClient.beams.ion_beam``.
 * :class:`SimulatedIonBeamOps` — in-memory simulation for offline UI development.
 
-The exposed surface covers what Sputter Coat and the Stage / Scan
-page need: beam on/off, plasma gas selection, high voltage, beam
-current, and scan rotation.
+The exposed surface covers what Sputter Coat, Scan During Deposition
+and the Stage / Scan page need: beam on/off, plasma gas selection,
+high voltage, beam current, the horizontal field width and its limits,
+the scan resolution and dwell, blanking, and scan rotation.
 
 Plasma-gas opacity
 ------------------
@@ -41,7 +42,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any, List
+from typing import Any, List, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,53 @@ class IonBeamOps:
         logger.info("Ion beam: setting beam current to %.3e A", value)
         self._sdb.beams.ion_beam.beam_current.value = float(value)
 
+    # --- Field width, resolution, dwell ------------------------------------
+
+    @property
+    def horizontal_field_width(self) -> float:
+        return float(self._sdb.beams.ion_beam.horizontal_field_width.value)
+
+    @horizontal_field_width.setter
+    def horizontal_field_width(self, value: float) -> None:
+        logger.info("Ion beam: setting horizontal field width to %.3e m", value)
+        self._sdb.beams.ion_beam.horizontal_field_width.value = float(value)
+
+    @property
+    def hfw_limits(self) -> Tuple[float, float]:
+        """``(min, max)`` of the horizontal field width, in metres."""
+        limits = self._sdb.beams.ion_beam.horizontal_field_width.limits
+        return float(limits.min), float(limits.max)
+
+    @property
+    def resolution(self) -> str:
+        return str(self._sdb.beams.ion_beam.scanning.resolution.value)
+
+    @resolution.setter
+    def resolution(self, value: str) -> None:
+        logger.info("Ion beam: setting resolution to %r", value)
+        self._sdb.beams.ion_beam.scanning.resolution.value = str(value)
+
+    @property
+    def dwell_time_s(self) -> float:
+        return float(self._sdb.beams.ion_beam.scanning.dwell_time.value)
+
+    @dwell_time_s.setter
+    def dwell_time_s(self, value: float) -> None:
+        logger.info("Ion beam: setting dwell time to %.3e s", value)
+        self._sdb.beams.ion_beam.scanning.dwell_time.value = float(value)
+
+    # --- Blanking ----------------------------------------------------------
+
+    @property
+    def is_blanked(self) -> bool:
+        return bool(self._sdb.beams.ion_beam.is_blanked)
+
+    def blank(self) -> None:
+        logger.info("Ion beam: blank")
+        self._sdb.beams.ion_beam.blank()
+
+    # --- Scan rotation -----------------------------------------------------
+
     @property
     def scan_rotation_rad(self) -> float:
         """Current scan rotation, in radians.
@@ -167,6 +215,9 @@ class IonBeamOps:
 # match the real PlasmaGasType members so log output looks identical.
 _SIM_PLASMA_GASES: List[str] = ["Xenon", "Argon", "Oxygen", "Nitrogen"]
 
+# Field width limits the simulated FIB reports (xT's 12 kV maximum).
+_SIM_HFW_LIMITS_M: Tuple[float, float] = (1e-6, 2.0e-3)
+
 
 class SimulatedIonBeamOps:
     """Simulated ion beam ops for offline development.
@@ -182,6 +233,10 @@ class SimulatedIonBeamOps:
         self._high_voltage: float = 12000.0
         # 0.12 µA — matches the Xenon sputter default.
         self._beam_current: float = 0.12e-6
+        self._hfw: float = 300e-6
+        self._resolution: str = "1536x1024"
+        self._dwell_time_s: float = 1e-6
+        self._is_blanked: bool = False
         # Scan rotation starts at 0 rad — the canonical "untoggled"
         # state expected by the Stage / Scan page's flip operation.
         self._scan_rotation_rad: float = 0.0
@@ -229,6 +284,55 @@ class SimulatedIonBeamOps:
     def beam_current(self, value: float) -> None:
         logger.info("Simulated ion beam: setting beam current to %.3e A", value)
         self._beam_current = float(value)
+
+    @property
+    def horizontal_field_width(self) -> float:
+        return self._hfw
+
+    @horizontal_field_width.setter
+    def horizontal_field_width(self, value: float) -> None:
+        value = float(value)
+        lo, hi = _SIM_HFW_LIMITS_M
+        if not lo <= value <= hi:
+            raise ValueError(
+                f"Specified value is out of range: {value!r} m "
+                f"(horizontal field width accepts [{lo!r}, {hi!r}])"
+            )
+        logger.info(
+            "Simulated ion beam: setting horizontal field width to %.3e m",
+            value,
+        )
+        self._hfw = value
+
+    @property
+    def hfw_limits(self) -> Tuple[float, float]:
+        return _SIM_HFW_LIMITS_M
+
+    @property
+    def resolution(self) -> str:
+        return self._resolution
+
+    @resolution.setter
+    def resolution(self, value: str) -> None:
+        logger.info("Simulated ion beam: setting resolution to %r", value)
+        self._resolution = str(value)
+
+    @property
+    def dwell_time_s(self) -> float:
+        return self._dwell_time_s
+
+    @dwell_time_s.setter
+    def dwell_time_s(self, value: float) -> None:
+        logger.info("Simulated ion beam: setting dwell time to %.3e s", value)
+        self._dwell_time_s = float(value)
+
+    @property
+    def is_blanked(self) -> bool:
+        return self._is_blanked
+
+    def blank(self) -> None:
+        logger.info("Simulated ion beam: blank")
+        self._is_blanked = True
 
     @property
     def scan_rotation_rad(self) -> float:

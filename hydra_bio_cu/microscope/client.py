@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from .electron_beam_ops import ElectronBeamOps
 from .gis_ops import GISOps
+from .imaging_ops import ImagingOps
 from .ion_beam_ops import IonBeamOps
 from .sputter_ops import SputterOps
 from .stage_ops import StageOps
@@ -21,7 +22,7 @@ class MicroscopeClient:
     intention-revealing methods — not reach into the raw SDB tree.
 
     Hardware-ops accessors (``gis``, ``stage``, ``electron_beam``, ``ion_beam``,
-    ``sputter_coater``) are constructed lazily on first access. Each ops object
+    ``imaging``, ``sputter_coater``) are constructed lazily on first access. Each ops object
     holds a reference to ``_sdb``, so they're valid only while this client is
     connected. Calling an ops method after :meth:`disconnect` raises
     whatever AutoScript raises.
@@ -44,6 +45,7 @@ class MicroscopeClient:
         self._stage: Optional[StageOps] = None
         self._electron_beam: Optional[ElectronBeamOps] = None
         self._ion_beam: Optional[IonBeamOps] = None
+        self._imaging: Optional[ImagingOps] = None
         self._sputter_coater: Optional[SputterOps] = None
 
     # --- State -------------------------------------------------------------
@@ -89,6 +91,13 @@ class MicroscopeClient:
         if self._ion_beam is None:
             self._ion_beam = IonBeamOps(self._sdb)
         return self._ion_beam
+
+    @property
+    def imaging(self) -> ImagingOps:
+        self._require_connected()
+        if self._imaging is None:
+            self._imaging = ImagingOps(self._sdb)
+        return self._imaging
 
     @property
     def sputter_coater(self) -> SputterOps:
@@ -138,6 +147,7 @@ class MicroscopeClient:
         self._stage = None
         self._electron_beam = None
         self._ion_beam = None
+        self._imaging = None
         self._sputter_coater = None
 
         try:

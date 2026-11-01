@@ -106,6 +106,36 @@ class CryoActivitiesModel(QAbstractListModel):
     PositionIdRole = Qt.UserRole + 20
     GISDurationRole = Qt.UserRole + 21
     GISChamberRecoveryRole = Qt.UserRole + 22
+    # Scan During Deposition (GIS Deposition).
+    ScanEnabledRole = Qt.UserRole + 30
+    ScanBeamRole = Qt.UserRole + 31
+    ScanIonSpeciesIndexRole = Qt.UserRole + 32
+    ScanFibCurrentARole = Qt.UserRole + 33
+    ScanSemVoltageVRole = Qt.UserRole + 34
+    ScanSemCurrentARole = Qt.UserRole + 35
+    ScanFibHfwMRole = Qt.UserRole + 36
+    ScanSemHfwMRole = Qt.UserRole + 37
+    ScanResolutionRole = Qt.UserRole + 38
+    ScanDwellSRole = Qt.UserRole + 39
+    ScanDelaySRole = Qt.UserRole + 40
+    ScanAcbRole = Qt.UserRole + 41
+
+    # Type-correct defaults returned for the scan roles on rows of the
+    # other activity type (and the GIS values each maps to).
+    _SCAN_ROLE_FIELDS = {
+        ScanEnabledRole: ("scan_enabled", False),
+        ScanBeamRole: ("scan_beam", ""),
+        ScanIonSpeciesIndexRole: ("scan_ion_species_index", 0),
+        ScanFibCurrentARole: ("scan_fib_current_a", 0.0),
+        ScanSemVoltageVRole: ("scan_sem_voltage_v", 0.0),
+        ScanSemCurrentARole: ("scan_sem_current_a", 0.0),
+        ScanFibHfwMRole: ("scan_fib_hfw_m", 0.0),
+        ScanSemHfwMRole: ("scan_sem_hfw_m", 0.0),
+        ScanResolutionRole: ("scan_resolution", ""),
+        ScanDwellSRole: ("scan_dwell_s", 0.0),
+        ScanDelaySRole: ("scan_delay_s", 0),
+        ScanAcbRole: ("scan_acb", False),
+    }
 
     countChanged = Signal()
 
@@ -144,6 +174,13 @@ class CryoActivitiesModel(QAbstractListModel):
         # `required property int` / `required property real` /
         # `required property string` without the unused-role values
         # tripping the type check on rows of the "wrong" type.
+        scan_field = self._SCAN_ROLE_FIELDS.get(role)
+        if scan_field is not None:
+            name, default = scan_field
+            if isinstance(rec, GISDepositionRecord):
+                return getattr(rec, name)
+            return default
+
         if isinstance(rec, SputterCoatRecord):
             if role == self.GridIndexRole:
                 return rec.grid_index
@@ -202,6 +239,19 @@ class CryoActivitiesModel(QAbstractListModel):
             self.PositionIdRole: QByteArray(b"positionId"),
             self.GISDurationRole: QByteArray(b"gisDuration"),
             self.GISChamberRecoveryRole: QByteArray(b"gisChamberRecovery"),
+
+            self.ScanEnabledRole: QByteArray(b"scanEnabled"),
+            self.ScanBeamRole: QByteArray(b"scanBeam"),
+            self.ScanIonSpeciesIndexRole: QByteArray(b"scanIonSpeciesIndex"),
+            self.ScanFibCurrentARole: QByteArray(b"scanFibCurrentA"),
+            self.ScanSemVoltageVRole: QByteArray(b"scanSemVoltageV"),
+            self.ScanSemCurrentARole: QByteArray(b"scanSemCurrentA"),
+            self.ScanFibHfwMRole: QByteArray(b"scanFibHfwM"),
+            self.ScanSemHfwMRole: QByteArray(b"scanSemHfwM"),
+            self.ScanResolutionRole: QByteArray(b"scanResolution"),
+            self.ScanDwellSRole: QByteArray(b"scanDwellS"),
+            self.ScanDelaySRole: QByteArray(b"scanDelayS"),
+            self.ScanAcbRole: QByteArray(b"scanAcb"),
         }
 
     # --- QML conveniences --------------------------------------------------

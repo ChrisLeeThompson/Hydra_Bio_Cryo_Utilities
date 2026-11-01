@@ -71,7 +71,7 @@ QtObject {
     readonly property string gisPurgeActivityTooltip: "Purges the Pt GIS for the specified duration."
     readonly property string homeStageActivityTooltip: "Performs a home stage procedure with rotation.\n\nThis procedure cannot be stopped once started; stopping it requires manual intervention."
     readonly property string stagePositionsActivityTooltip: "Saved stage positions used by the GIS Deposition activities. Each records the holder it was saved with."
-    readonly property string gisDepositionActivityTooltip: "Deposits (condenses) material onto the grid with the GIS at the selected stage position."
+    readonly property string gisDepositionActivityTooltip: "Deposits (condenses) material onto the grid with the GIS at the selected stage position. Optionally scans with the SEM or FIB while the valve is open."
     readonly property string removeActivityButtonTooltip: "Remove this activity from the list."
     readonly property string addSputterCoatActivityTooltip: "Add a sputter coat activity to the list."
     readonly property string addGISDepositionActivityTooltip: "Add a GIS deposition activity to the list."
@@ -109,6 +109,20 @@ QtObject {
         // GIS deposition activity
     readonly property string positionLabelTooltip: "Stage position used for the GIS deposition. The run selects the holder the position was saved with (shown beside it) before moving there."
     readonly property string gisDepositionDurationLabelTooltip: "How long the GIS valve stays open (s)."
+        // Scan During Deposition rows
+        // %1 = the minimum duration for a scan (s), from the controller
+    readonly property string scanDuringDepositionLabelTooltip: "Scan the field of view with the SEM or FIB while the valve is open. Needs a duration of at least %1 s."
+    readonly property string scanBeamLabelTooltip: "The beam that scans during the deposition."
+    readonly property string scanIonSpeciesLabelTooltip: "Ion species for a FIB scan."
+    readonly property string scanHighVoltageLabelTooltip: "Beam high voltage for the scan. The FIB scans at 12 kV."
+    readonly property string scanBeamCurrentLabelTooltip: "Beam current for the scan. The FIB list depends on the ion species."
+    readonly property string scanHfwLabelTooltip: "Horizontal field width of the scan (µm), capped at 95% of the beam's maximum."
+    readonly property string scanResolutionLabelTooltip: "Scan resolution (pixels)."
+    readonly property string scanDwellLabelTooltip: "Time the beam spends on each pixel (µs)."
+    readonly property string scanFrameTimeLabelTooltip: "Nominal time for one frame: width × height × dwell time. xT adds a little retrace time per line and frame."
+    readonly property string scanDelayLabelTooltip: "Wait between the valve opening and the scan starting (s). The scan stops the same time before the valve closes."
+    readonly property string scanTimeLabelTooltip: "Scan time = duration − 2 × scan delay."
+    readonly property string scanAcbLabelTooltip: "Auto contrast and brightness (ACB): run xT's routine when the scan starts, so the layer is visible. Takes a few seconds of the scan time."
 
         // Stage / Scan page
     readonly property string stageRot180ButtonTooltip: "Rotate the stage 180° (relative and compucentric)."
@@ -131,10 +145,11 @@ QtObject {
     readonly property string gisGasPortNameLabelTooltip: "The name of the GIS gas port used in the GIS Purge and GIS Deposition activities."
     readonly property string bulkSputteringDefaultDurationLabelTooltip: "The default duration (s) for the Bulk Sputtering button in the Sputter Coat activity."
     readonly property string lamellaSputteringDefaultDurationLabelTooltip: "The default duration (s) for the Lamella Sputtering button in the Sputter Coat activity."
-    readonly property string zeroTiltBeforeStageMovesLabelTooltip: "Before moving to a saved position, the stage tilts to 0°, moves X, Y, Z and rotation, then tilts to the position's tilt. When the position was saved with another holder, that holder is selected while the stage is flat. Applies to GIS Deposition, Move To, and Move Stage To Original Position."
+    readonly property string zeroTiltBeforeStageMovesLabelTooltip: "Tilt to 0°, move X, Y, Z and rotation, then tilt to the position's tilt, for every move to a saved position."
     readonly property string moveStageToOriginalPositionLabelTooltip: "Move the stage back to its original position after all RT Prep or Cryo Prep activities complete successfully."
-    readonly property string restoreOriginalPFIBVoltageAndCurrentLabelTooltip: "Restore the original PFIB high voltage, beam current, and on/off state after all Cryo Prep activities complete successfully."
+    readonly property string restoreOriginalPFIBVoltageAndCurrentLabelTooltip: "Restore the original PFIB high voltage and beam current when a Cryo Prep run ends. The beam's on/off state is restored only after a successful run."
     readonly property string restoreOriginalPFIBIonSpeciesLabelTooltip: "Restore the original PFIB ion species after all Cryo Prep activities complete successfully."
+    readonly property string restoreOriginalSEMVoltageAndCurrentLabelTooltip: "Restore the original SEM high voltage and beam current when a Cryo Prep run ends."
     readonly property string resetRTPrepParametersLabelTooltip: "Reset all RT Prep activity parameters to their default values."
     readonly property string resetCryoPrepParametersLabelTooltip: "Reset all Cryo Prep activity parameters to their default values."
     readonly property string sessionLogSizeLabelTooltip: "Disk size of the session log file. Use the Clear Session Log button to reset it."

@@ -356,6 +356,18 @@ Item {
             required property string positionId
             required property int gisDuration
             required property int gisChamberRecovery
+            required property bool scanEnabled
+            required property string scanBeam
+            required property int scanIonSpeciesIndex
+            required property real scanFibCurrentA
+            required property real scanSemVoltageV
+            required property real scanSemCurrentA
+            required property real scanFibHfwM
+            required property real scanSemHfwM
+            required property string scanResolution
+            required property real scanDwellS
+            required property int scanDelayS
+            required property bool scanAcb
 
             readonly property string titleToolTip: {
                 switch (activityType) {
@@ -390,6 +402,18 @@ Item {
                     positionId: delegateRoot.positionId
                     duration: delegateRoot.gisDuration
                     chamberRecovery: delegateRoot.gisChamberRecovery
+                    scanEnabled: delegateRoot.scanEnabled
+                    scanBeam: delegateRoot.scanBeam
+                    scanIonSpeciesIndex: delegateRoot.scanIonSpeciesIndex
+                    scanFibCurrentA: delegateRoot.scanFibCurrentA
+                    scanSemVoltageV: delegateRoot.scanSemVoltageV
+                    scanSemCurrentA: delegateRoot.scanSemCurrentA
+                    scanFibHfwM: delegateRoot.scanFibHfwM
+                    scanSemHfwM: delegateRoot.scanSemHfwM
+                    scanResolution: delegateRoot.scanResolution
+                    scanDwellS: delegateRoot.scanDwellS
+                    scanDelayS: delegateRoot.scanDelayS
+                    scanAcb: delegateRoot.scanAcb
                 }
             }
 

@@ -56,16 +56,15 @@ from PySide6.QtCore import (
 from .. import defaults
 from ..microscope import MicroscopeClientLike
 from ..microscope.holder import (
-    SHORTFALL_HOLDER_HINT,
     HolderSwitchError,
+    SHORTFALL_HOLDER_HINT,
     is_supported_holder,
-    select_holder,
+    reach_holder,
 )
 from ..microscope.stage_moves import (
     StageMoveShortfall,
     StageTarget,
     staged_move,
-    tilt_to_zero,
 )
 from ..pre_start_checks import (
     PreStartCheck,
@@ -169,7 +168,7 @@ class _StageMoveWorker(QObject):
 
     @Slot()
     def run(self) -> None:
-        """Tilt flat (staged), select the position's holder, then move."""
+        """Select the position's holder (flat first when it changes), then move."""
         success = False
         reason = "error"
         try:
@@ -179,15 +178,14 @@ class _StageMoveWorker(QObject):
             )
             if self._holder:
                 # Leave under the current holder, arrive under the
-                # position's: staged, the stage tilts flat first and
-                # the staged move's own tilt stage is then skipped.
-                if self._staged:
-                    tilt_to_zero(self._stage, on_status=self._say)
+                # position's: when the holder changes the stage tilts
+                # flat first (see microscope/holder.py) and the staged
+                # move's own tilt stage is then skipped.
                 try:
-                    select_holder(
+                    reach_holder(
                         self._stage, self._holder, on_status=self._say,
                     )
-                except HolderSwitchError:
+                except (HolderSwitchError, StageMoveShortfall):
                     raise
                 except Exception as exc:
                     # A refused name or a server error reads like a
@@ -322,6 +320,16 @@ class StagePositionsController(QObject):
             logger.exception("Stage positions: failed to read the holder")
             return None
 
+    def _holder_for_save(self, holder: Optional[str]) -> Optional[str]:
+        """The holder a save records: the one given, else read now.
+
+        ``""`` (a pre-check that could not read it) and ``None`` both
+        mean "not recorded".
+        """
+        if holder is None:
+            return self._read_holder()
+        return str(holder) or None
+
     def _refuse_unsupported(self, holder: Optional[str]) -> bool:
         """Emit :attr:`holderNotSupported` and return True for a bad holder.
 
@@ -337,25 +345,36 @@ class StagePositionsController(QObject):
         self.holderNotSupported.emit(holder)
         return True
 
-    @Slot(result=str)
-    def unsupported_holder(self) -> str:
-        """The selected holder when a position cannot be saved with it.
+    @Slot(result="QVariant")
+    def holder_check(self) -> Dict[str, Any]:
+        """Read the selected holder once for an Add / Update Position.
 
         QML calls this before opening the Add Position name dialog or
         the Update Position confirmation, so the operator sees "Holder
-        Not Supported" first. "" when the holder is supported or cannot
-        be read (the save itself then records no holder).
+        Not Supported" first, and passes the holder it returns to the
+        save so it is not read again. Returns ``{"ok": bool, "holder":
+        str}``: ``ok`` is False for an unsupported holder (named in
+        ``holder``); ``holder`` is "" when it could not be read, and
+        the save then records no holder.
         """
         holder = self._read_holder()
-        if holder is None or is_supported_holder(holder):
-            return ""
-        return holder
+        if holder is not None and not is_supported_holder(holder):
+            return {"ok": False, "holder": holder}
+        return {"ok": True, "holder": holder or ""}
 
     # --- Add / update / rename / remove (synchronous) ----------------------
 
     @Slot(str, result=bool)
-    def add_from_current(self, name: str) -> bool:
-        """Add the current stage position and holder as a new saved row."""
+    @Slot(str, str, result=bool)
+    def add_from_current(
+        self, name: str, holder: Optional[str] = None,
+    ) -> bool:
+        """Add the current stage position and holder as a new saved row.
+
+        ``holder`` is the holder :meth:`holder_check` read a moment ago
+        ("" when it could not be read); without it the holder is read
+        here.
+        """
         name = name.strip()
         if not name:
             logger.warning("Stage positions: refusing to add unnamed position")
@@ -379,7 +398,7 @@ class StagePositionsController(QObject):
             )
             return False
 
-        holder = self._read_holder()
+        holder = self._holder_for_save(holder)
         if self._refuse_unsupported(holder):
             return False
 
@@ -412,9 +431,15 @@ class StagePositionsController(QObject):
         return True
 
     @Slot(int, result=bool)
-    def update_from_current(self, index: int) -> bool:
-        """Update the row at ``index`` with the current position and holder."""
-        holder = self._read_holder()
+    @Slot(int, str, result=bool)
+    def update_from_current(
+        self, index: int, holder: Optional[str] = None,
+    ) -> bool:
+        """Update the row at ``index`` with the current position and holder.
+
+        ``holder`` is as for :meth:`add_from_current`.
+        """
+        holder = self._holder_for_save(holder)
         if self._refuse_unsupported(holder):
             return False
 

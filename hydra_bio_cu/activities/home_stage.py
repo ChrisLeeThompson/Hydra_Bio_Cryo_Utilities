@@ -43,8 +43,12 @@ import logging
 import threading
 from typing import Any, Dict, List
 
-from ..microscope.holder import select_holder
-from ..microscope.stage_moves import tilt_to_zero
+from ..microscope.holder import (
+    SHORTFALL_HOLDER_HINT,
+    HolderSwitchAborted,
+    reach_holder,
+)
+from ..microscope.stage_moves import StageMoveShortfall, tilt_to_zero
 from ..microscope.stage_ops import StageOpsLike
 from ..pre_start_checks import PreStartCheck
 from ..pre_start_checks.checks import StagePositionWithinSafeRangeCheck
@@ -123,11 +127,21 @@ class HomeStageService(ActivityService):
             # by readback — see microscope/holder.py. No-op (no status)
             # when it is still selected.
             try:
-                select_holder(
+                reach_holder(
                     self._stage, self._required_holder,
                     should_abort=stop_event.is_set,
                     on_status=on_status,
                 )
+            except HolderSwitchAborted:
+                on_status("Home stage: stopped before homing")
+                return ActivityResult.STOP
+            except StageMoveShortfall as exc:
+                # The tilt to 0° before the switch stopped short.
+                logger.warning("Home Stage: %s", SHORTFALL_HOLDER_HINT)
+                report_activity_exception(
+                    on_status, "Home Stage", "Home stage", "tilt to zero", exc,
+                )
+                return ActivityResult.EXCEPTION
             except Exception as exc:
                 report_activity_exception(
                     on_status, "Home Stage", "Home stage",

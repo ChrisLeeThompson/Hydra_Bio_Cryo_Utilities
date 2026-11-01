@@ -31,9 +31,9 @@ clarity layered on top.
 Shared between RT and CP
 ------------------------
 Both :class:`RTWorkflow` and :class:`CPWorkflow` capture the same
-dataclass — RT just doesn't read the two ``restore_pfib_*`` fields
-(its only PFIB-touching activity is GIS Purge, and PFIB-state restore
-is a CP-only feature). Both read ``zero_tilt_before_stage_moves`` for
+dataclass — RT just doesn't read the ``restore_pfib_*`` and
+``restore_sem_*`` fields (its only PFIB-touching activity is GIS
+Purge, and beam-state restore is a CP-only feature). Both read ``zero_tilt_before_stage_moves`` for
 the end-of-run stage restore. A single shape avoids divergence if a
 future RT activity grows the same dependency. The holder selected at
 Start is not a setting; the CP workflow captures it itself.
@@ -62,6 +62,7 @@ class WorkflowSettingsSnapshot:
     move_stage_to_original: bool
     restore_pfib_voltage_current: bool
     restore_pfib_ion_species: bool
+    restore_sem_voltage_current: bool
     zero_tilt_before_stage_moves: bool
 
     @classmethod
@@ -76,6 +77,9 @@ class WorkflowSettingsSnapshot:
                 settings.restoreOriginalPFIBVoltageAndCurrent
             ),
             restore_pfib_ion_species=settings.restoreOriginalPFIBIonSpecies,
+            restore_sem_voltage_current=(
+                settings.restoreOriginalSEMVoltageAndCurrent
+            ),
             zero_tilt_before_stage_moves=(
                 settings.zeroTiltBeforeStageMoves
             ),

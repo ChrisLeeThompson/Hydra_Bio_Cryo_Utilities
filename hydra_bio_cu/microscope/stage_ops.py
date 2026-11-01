@@ -91,9 +91,36 @@ class StageOps:
         # The stage's default coordinate system, as last set through
         # set_default_coordinate_system(); AutoScript starts on Specimen.
         self._default_coordinate_system: str = SPECIMEN_COORDINATE_SYSTEM
+        # True when position_in() could not put the default back after
+        # a read in another frame; the next read or move re-asserts it
+        # first (see _ensure_default_frame).
+        self._default_frame_unverified: bool = False
+
+    def _ensure_default_frame(self) -> None:
+        """Re-assert the default coordinate system after a failed restore.
+
+        A read in another frame (:meth:`position_in`) switches the
+        stage's default and puts it back; if putting it back raised,
+        the stage may still be on the other frame while this facade
+        believes the default is in force, and a RAW-frame move would
+        land somewhere else. So the default is written again before the
+        next read or move; a failure here propagates, since the stage
+        must not be commanded in an unknown frame.
+        """
+        if not self._default_frame_unverified:
+            return
+        logger.warning(
+            "Stage: re-asserting the default coordinate system %r",
+            self._default_coordinate_system,
+        )
+        self._sdb.specimen.stage.set_default_coordinate_system(
+            self._default_coordinate_system
+        )
+        self._default_frame_unverified = False
 
     @property
     def current_position(self) -> Any:
+        self._ensure_default_frame()
         position = self._sdb.specimen.stage.current_position
         logger.debug("Stage current_position: %r", position)
         return position
@@ -123,6 +150,7 @@ class StageOps:
         Sputter Coat's rotation uses it. Left False, the move is sent
         with the position alone, as every other move is.
         """
+        self._ensure_default_frame()
         if rotate_compucentric:
             # Lazy import — see make_position.
             from autoscript_sdb_microscope_client.structures import MoveSettings
@@ -159,6 +187,7 @@ class StageOps:
           Y axis compensates for Z motion, matching the xT
           "Link Z to Y" behavior).
         """
+        self._ensure_default_frame()
         # Lazy import — keeps the module loadable on machines without
         # AutoScript installed (simulation-only environments).
         from autoscript_sdb_microscope_client.structures import MoveSettings
@@ -188,6 +217,7 @@ class StageOps:
         )
         self._sdb.specimen.stage.set_default_coordinate_system(coordinate_system)
         self._default_coordinate_system = str(coordinate_system)
+        self._default_frame_unverified = False
 
     def position_in(self, coordinate_system: str) -> Any:
         """Read the stage position in ``coordinate_system``.
@@ -196,9 +226,12 @@ class StageOps:
         system only, so a read in another frame switches the default,
         reads, and restores the default — also when the read fails.
         Same as :attr:`current_position` when ``coordinate_system`` is
-        the default already (no switch).
+        the default already (no switch). When the restore itself fails
+        the facade remembers that and re-asserts the default before
+        the next read or move (:meth:`_ensure_default_frame`).
         """
         coordinate_system = str(coordinate_system)
+        self._ensure_default_frame()
         default = self._default_coordinate_system
         if coordinate_system == default:
             return self.current_position
@@ -207,7 +240,16 @@ class StageOps:
         try:
             position = stage.current_position
         finally:
-            stage.set_default_coordinate_system(default)
+            try:
+                stage.set_default_coordinate_system(default)
+            except Exception:
+                self._default_frame_unverified = True
+                logger.exception(
+                    "Stage: could not restore the default coordinate system "
+                    "to %r after a read in %r; the stage may still be on "
+                    "%r. It is re-asserted before the next read or move.",
+                    default, coordinate_system, coordinate_system,
+                )
         logger.debug(
             "Stage current_position (%s): %r", coordinate_system, position,
         )

@@ -54,9 +54,11 @@ from .activity_records import (
     ActivityRecord,
     GISDepositionRecord,
     SputterCoatRecord,
+    copy_record,
     make_default_record,
     record_from_dict,
 )
+from . import scan_timing
 from . import template_seeding
 from . import templates as template_io
 
@@ -73,6 +75,21 @@ def _clamp(value: int, lo: int, hi: int) -> int:
     if value > hi:
         return hi
     return value
+
+
+def _clamp_float(value: float, lo: float, hi: float) -> float:
+    if value < lo:
+        return lo
+    if value > hi:
+        return hi
+    return value
+
+
+def scan_hfw_max_m(beam: str) -> float:
+    """The field-width spin box limit for a scan beam id."""
+    if beam == defaults.SCAN_BEAM_SEM:
+        return defaults.SCAN_SEM_HFW_MAX_M
+    return defaults.SCAN_FIB_HFW_MAX_M
 
 
 class CryoActivitiesController(QObject):
@@ -144,7 +161,37 @@ class CryoActivitiesController(QObject):
     @Property(int, constant=True)
     def chamberRecoveryMax(self) -> int:
         return defaults.CHAMBER_RECOVERY_MAX_S
-    
+
+    @Property(int, constant=True)
+    def scanDelayMin(self) -> int:
+        return defaults.SCAN_DELAY_MIN_S
+
+    @Property(int, constant=True)
+    def scanMinDuration(self) -> int:
+        """Shortest deposition that can hold a scan (see scan_timing)."""
+        return defaults.SCAN_MIN_DURATION_S
+
+    @Slot(int, result=int)
+    def scan_delay_max(self, duration_s: int) -> int:
+        """The largest scan delay a duration can hold (the spin box ``to``)."""
+        return scan_timing.max_scan_delay(duration_s)
+
+    @Slot(int, int, result=int)
+    def scan_time(self, duration_s: int, delay_s: int) -> int:
+        """The scan time for a duration and delay (the read-only row)."""
+        return scan_timing.scan_time(duration_s, delay_s)
+
+    @Slot(str, float, result=float)
+    def frame_time_s(self, resolution: str, dwell_s: float) -> float:
+        """Width × height × dwell for a catalogue resolution (the
+        read-only row); 0 for a resolution not in the catalogue."""
+        for entry in defaults.SCAN_RESOLUTIONS:
+            if entry["value"] == resolution:
+                return scan_timing.frame_time_s(
+                    entry["width"], entry["height"], dwell_s,
+                )
+        return 0.0
+
     @Property(QUrl, constant=True)
     def templatesDirUrl(self) -> QUrl:
         """Default folder URL for the Save / Load template file dialogs.
@@ -169,25 +216,46 @@ class CryoActivitiesController(QObject):
 
     @Slot()
     def add_sputter_coat(self) -> None:
-        """Append a fresh Sputter Coat activity with default parameters."""
-        record = make_default_record(ACTIVITY_TYPE_SPUTTER_COAT)
-        self._model.append_record(record)
-        self._save()
-        logger.info(
-            "Cryo activities: added Sputter Coat (instance=%s)",
-            record.instance_id,
-        )
+        """Append a Sputter Coat activity.
+
+        Copies every parameter of the last Sputter Coat in the list;
+        the first of its type gets factory defaults.
+        """
+        self._add_activity(ACTIVITY_TYPE_SPUTTER_COAT, SputterCoatRecord)
 
     @Slot()
     def add_gis_deposition(self) -> None:
-        """Append a fresh GIS Deposition activity with default parameters."""
-        record = make_default_record(ACTIVITY_TYPE_GIS_DEPOSITION)
+        """Append a GIS Deposition activity.
+
+        Copies every parameter of the last GIS Deposition in the list,
+        the position and the scan settings included; the first of its
+        type gets factory defaults.
+        """
+        self._add_activity(ACTIVITY_TYPE_GIS_DEPOSITION, GISDepositionRecord)
+
+    def _add_activity(self, activity_type: str, record_type: type) -> None:
+        last = self._last_record_of_type(record_type)
+        if last is None:
+            record = make_default_record(activity_type)
+            source = "defaults"
+        else:
+            record = copy_record(last)
+            source = f"copy of {last.instance_id}"
         self._model.append_record(record)
         self._save()
         logger.info(
-            "Cryo activities: added GIS Deposition (instance=%s)",
-            record.instance_id,
+            "Cryo activities: added %s (instance=%s, %s)",
+            activity_type, record.instance_id, source,
         )
+
+    def _last_record_of_type(
+        self, record_type: type,
+    ) -> Optional[ActivityRecord]:
+        """The last activity of ``record_type`` in the list, or None."""
+        for rec in reversed(self._model.all_records()):
+            if isinstance(rec, record_type):
+                return rec
+        return None
 
     @Slot(int, result=bool)
     def remove_at(self, index: int) -> bool:
@@ -364,14 +432,199 @@ class CryoActivitiesController(QObject):
 
     @Slot(str, int, result=bool)
     def set_gis_duration(self, instance_id: str, value: int) -> bool:
+        """Set the deposition duration, keeping the scan settings valid.
+
+        When the new duration leaves less than the minimum scan time,
+        the scan delay shrinks to the largest value that fits; below
+        the minimum scan duration the scan is switched off (its
+        settings are kept).
+        """
         clamped = _clamp(
             int(value),
             defaults.GIS_DEPOSITION_DURATION_MIN_S,
             defaults.GIS_DEPOSITION_DURATION_MAX_S,
         )
+        rec = self._gis_record(instance_id)
+        if rec is None:
+            return False
+        changes = {"duration_s": clamped}
+        delay = scan_timing.fit_scan_delay(clamped, rec.scan_delay_s)
+        if delay != rec.scan_delay_s:
+            changes["scan_delay_s"] = delay
+        if rec.scan_enabled and not scan_timing.scan_allowed(clamped):
+            changes["scan_enabled"] = False
+        return self._update_record(instance_id, GISDepositionRecord, **changes)
+
+    def _gis_record(self, instance_id: str) -> Optional[GISDepositionRecord]:
+        index = self._model.find_index_by_instance_id(instance_id)
+        rec = self._model.record_at(index) if index >= 0 else None
+        return rec if isinstance(rec, GISDepositionRecord) else None
+
+    # --- Scan During Deposition setters ------------------------------------
+
+    @Slot(str, bool, result=bool)
+    def set_gis_scan_enabled(self, instance_id: str, value: bool) -> bool:
+        """Tick or untick the scan; refused below the minimum duration."""
+        rec = self._gis_record(instance_id)
+        if rec is None:
+            return False
+        if value and not scan_timing.scan_allowed(rec.duration_s):
+            logger.info(
+                "Cryo activities: scan not enabled for %r (duration %d s "
+                "is below the %d s minimum)",
+                instance_id, rec.duration_s, defaults.SCAN_MIN_DURATION_S,
+            )
+            return False
         return self._update_record(
-            instance_id, GISDepositionRecord, duration_s=clamped
+            instance_id, GISDepositionRecord, scan_enabled=bool(value)
         )
+
+    @Slot(str, str, result=bool)
+    def set_gis_scan_beam(self, instance_id: str, value: str) -> bool:
+        beam = str(value)
+        if beam not in defaults.SCAN_BEAM_IDS:
+            logger.warning(
+                "Cryo activities: unknown scan beam %r for %r; ignoring",
+                value, instance_id,
+            )
+            return False
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_beam=beam
+        )
+
+    @Slot(str, int, result=bool)
+    def set_gis_scan_ion_species_index(
+        self, instance_id: str, value: int
+    ) -> bool:
+        clamped = _clamp(
+            int(value), 0, len(defaults.PLASMA_GAS_SPECIES_NAMES) - 1,
+        )
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_ion_species_index=clamped
+        )
+
+    @Slot(str, float, result=bool)
+    def set_gis_scan_fib_current_a(
+        self, instance_id: str, value: float
+    ) -> bool:
+        """Set the FIB scan current in amperes (AutoScript snaps to a preset)."""
+        fvalue = self._finite(value, instance_id, "scan FIB current")
+        if fvalue is None:
+            return False
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_fib_current_a=fvalue
+        )
+
+    @Slot(str, float, result=bool)
+    def set_gis_scan_sem_voltage_v(
+        self, instance_id: str, value: float
+    ) -> bool:
+        fvalue = self._finite(value, instance_id, "scan SEM voltage")
+        if fvalue is None:
+            return False
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_sem_voltage_v=fvalue
+        )
+
+    @Slot(str, float, result=bool)
+    def set_gis_scan_sem_current_a(
+        self, instance_id: str, value: float
+    ) -> bool:
+        fvalue = self._finite(value, instance_id, "scan SEM current")
+        if fvalue is None:
+            return False
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_sem_current_a=fvalue
+        )
+
+    @Slot(str, str, float, result=bool)
+    def set_gis_scan_hfw_m(
+        self, instance_id: str, beam: str, value: float
+    ) -> bool:
+        """Set the field width (metres) stored for ``beam``.
+
+        Clamped to the beam's spin box limits; the activity caps it
+        again at run time against the limits the microscope reports.
+        """
+        beam = str(beam)
+        if beam not in defaults.SCAN_BEAM_IDS:
+            logger.warning(
+                "Cryo activities: unknown scan beam %r for %r; ignoring",
+                beam, instance_id,
+            )
+            return False
+        fvalue = self._finite(value, instance_id, "scan field width")
+        if fvalue is None:
+            return False
+        clamped = _clamp_float(
+            fvalue, defaults.SCAN_HFW_MIN_M, scan_hfw_max_m(beam),
+        )
+        field = (
+            "scan_sem_hfw_m" if beam == defaults.SCAN_BEAM_SEM
+            else "scan_fib_hfw_m"
+        )
+        return self._update_record(
+            instance_id, GISDepositionRecord, **{field: clamped}
+        )
+
+    @Slot(str, str, result=bool)
+    def set_gis_scan_resolution(self, instance_id: str, value: str) -> bool:
+        resolution = str(value)
+        if resolution not in defaults.SCAN_RESOLUTION_VALUES:
+            logger.warning(
+                "Cryo activities: unknown scan resolution %r for %r; ignoring",
+                value, instance_id,
+            )
+            return False
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_resolution=resolution
+        )
+
+    @Slot(str, float, result=bool)
+    def set_gis_scan_dwell_s(self, instance_id: str, value: float) -> bool:
+        fvalue = self._finite(value, instance_id, "scan dwell")
+        if fvalue is None:
+            return False
+        clamped = _clamp_float(
+            fvalue, defaults.SCAN_DWELL_MIN_S, defaults.SCAN_DWELL_MAX_S,
+        )
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_dwell_s=clamped
+        )
+
+    @Slot(str, int, result=bool)
+    def set_gis_scan_delay_s(self, instance_id: str, value: int) -> bool:
+        """Set the scan delay, clamped so the minimum scan time remains."""
+        rec = self._gis_record(instance_id)
+        if rec is None:
+            return False
+        fitted = scan_timing.fit_scan_delay(rec.duration_s, int(value))
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_delay_s=fitted
+        )
+
+    @Slot(str, bool, result=bool)
+    def set_gis_scan_acb(self, instance_id: str, value: bool) -> bool:
+        """Run auto contrast and brightness when the scan starts."""
+        return self._update_record(
+            instance_id, GISDepositionRecord, scan_acb=bool(value)
+        )
+
+    @staticmethod
+    def _finite(value: float, instance_id: str, what: str) -> Optional[float]:
+        """``float(value)``, or None (logged) for NaN / infinity.
+
+        A non-finite value must never reach a beam setter; mirrors the
+        guard the template loader applies.
+        """
+        fvalue = float(value)
+        if not math.isfinite(fvalue):
+            logger.warning(
+                "Cryo activities: rejecting non-finite %s %r for %r",
+                what, value, instance_id,
+            )
+            return None
+        return fvalue
 
     @Slot(str, int, result=bool)
     def set_gis_chamber_recovery(self, instance_id: str, value: int) -> bool:

@@ -109,6 +109,58 @@ class MicroscopeBoundsController(QObject):
         """
         return defaults.SPUTTER_HIGH_VOLTAGE_V // 1000
 
+    # --- Scan During Deposition catalogues and limits ----------------------
+    #
+    # Read by GISDeposition.qml's scan rows. The FIB species and
+    # currents reuse ``sputterIonSpecies``; the SEM lists, the
+    # resolutions and the limits are below. Field widths are offered
+    # in whole micrometres, the dwell in microseconds.
+
+    @Property("QVariantList", constant=True)
+    def scanBeams(self) -> List[Dict[str, str]]:
+        """The Beam combo box entries: ``id`` (stored) and ``name`` (shown)."""
+        return defaults.SCAN_BEAMS
+
+    @Property("QVariantList", constant=True)
+    def scanSemVoltages(self) -> List[Dict[str, Any]]:
+        """SEM voltages: ``display`` in kV, ``value`` in volts."""
+        return defaults.SCAN_SEM_VOLTAGES
+
+    @Property("QVariantList", constant=True)
+    def scanSemCurrents(self) -> List[Dict[str, Any]]:
+        """SEM currents: ``display`` label, ``value`` in amperes."""
+        return defaults.SCAN_SEM_CURRENTS
+
+    @Property("QVariantList", constant=True)
+    def scanResolutions(self) -> List[Dict[str, Any]]:
+        """Scan resolutions: ``display``, ``value``, ``width``, ``height``."""
+        return defaults.SCAN_RESOLUTIONS
+
+    @Property(int, constant=True)
+    def scanFibHighVoltageKv(self) -> int:
+        """The FIB scan voltage in kilovolts (read-only row)."""
+        return defaults.SCAN_FIB_HIGH_VOLTAGE_V // 1000
+
+    @Property(int, constant=True)
+    def scanHfwMinUm(self) -> int:
+        return int(round(defaults.SCAN_HFW_MIN_M * 1e6))
+
+    @Property(int, constant=True)
+    def scanSemHfwMaxUm(self) -> int:
+        return int(round(defaults.SCAN_SEM_HFW_MAX_M * 1e6))
+
+    @Property(int, constant=True)
+    def scanFibHfwMaxUm(self) -> int:
+        return int(round(defaults.SCAN_FIB_HFW_MAX_M * 1e6))
+
+    @Property(float, constant=True)
+    def scanDwellMinUs(self) -> float:
+        return defaults.SCAN_DWELL_MIN_S * 1e6
+
+    @Property(float, constant=True)
+    def scanDwellMaxUs(self) -> float:
+        return defaults.SCAN_DWELL_MAX_S * 1e6
+
     # --- Stage / Scan page bounds -----------------------------------------
 
     @Property(int, constant=True)
