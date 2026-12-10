@@ -5,9 +5,12 @@ in it, sets the scanning beam's horizontal field width, resolution and
 dwell, and may run auto contrast and brightness on the quad's
 detector. This recorder captures the active quad, the devices and the
 detector contrast and brightness in the SEM and FIB quads, and both
-beams' field width, resolution and dwell at Start, and puts them back
-when the run ends, on every exit path (ADR 0005). No setting governs it, and a failure is a warning, not a
-failed run.
+beams' field width, resolution and dwell, and puts them back when the
+run ends, on every exit path (ADR 0005). The capture is taken at
+Start, or before the first scan when the scan was enabled during the
+run. No setting governs it, and a failure is a warning, not a failed
+run. A quad whose contrast and brightness cannot be read is left out
+of the restore.
 
 Capturing the devices in quads 1 and 2 selects each quad in turn
 (AutoScript reads the device of the active quad), then re-selects the
@@ -75,8 +78,12 @@ class ScanConditionsRecorder:
     def capture(self) -> ScanConditionsSnapshot:
         """Read the quads and both beams' scan settings; failures propagate.
 
-        The quad that was active is selected again before returning,
-        also when a read raises part-way.
+        The one read that may fail is a quad's detector contrast and
+        brightness (a quad can show a device whose detector has
+        neither): that quad then has no entry in ``detectors`` and the
+        restore leaves its contrast and brightness alone. The quad that
+        was active is selected again before returning, also when a read
+        raises part-way.
         """
         active = self._imaging.active_view
         devices: Dict[int, DeviceValue] = {}
@@ -85,10 +92,17 @@ class ScanConditionsRecorder:
             for quad in _QUADS:
                 self._imaging.active_view = quad
                 devices[quad] = self._imaging.active_device
-                detectors[quad] = (
-                    self._imaging.detector_contrast,
-                    self._imaging.detector_brightness,
-                )
+                try:
+                    detectors[quad] = (
+                        self._imaging.detector_contrast,
+                        self._imaging.detector_brightness,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Scan conditions: quad %d contrast and brightness "
+                        "could not be read; they will not be restored",
+                        quad, exc_info=True,
+                    )
         finally:
             if self._imaging.active_view != active:
                 self._imaging.active_view = active

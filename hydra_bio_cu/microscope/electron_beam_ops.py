@@ -135,6 +135,10 @@ class ElectronBeamOps:
         logger.info("Electron beam: blank")
         self._beam.blank()
 
+    def unblank(self) -> None:
+        logger.info("Electron beam: unblank")
+        self._beam.unblank()
+
     # --- Scan rotation -----------------------------------------------------
 
     @property
@@ -285,6 +289,10 @@ class SimulatedElectronBeamOps:
     def blank(self) -> None:
         logger.info("Simulated electron beam: blank")
         self._is_blanked = True
+
+    def unblank(self) -> None:
+        logger.info("Simulated electron beam: unblank")
+        self._is_blanked = False
 
     @property
     def scan_rotation_rad(self) -> float:

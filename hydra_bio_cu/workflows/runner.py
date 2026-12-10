@@ -33,7 +33,8 @@ import time
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import (
-    Any, Callable, Dict, FrozenSet, List, Literal, Optional, Set, Tuple, Type, Union,
+    Any, Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set,
+    Tuple, Type, Union,
 )
 
 from PySide6.QtCore import (
@@ -1045,6 +1046,9 @@ class WorkflowRunner(QObject):
         self,
         activity_class: Type[ActivityService],
         microscope: MicroscopeClientLike,
+        *,
+        extra_checks: Sequence[PreStartCheck] = (),
+        with_sem_mode: bool = False,
     ) -> bool:
         """Run pre-start checks at mid-run fetch time.
 
@@ -1066,17 +1070,21 @@ class WorkflowRunner(QObject):
             activity_class: The class whose
                 :meth:`ActivityService.pre_start_checks` to run.
             microscope: Used to gather a fresh hardware snapshot.
+            extra_checks: Checks the workflow adds for this activity
+                beyond those its class declares.
+            with_sem_mode: Read the SEM optical mode into the snapshot
+                (needed by :class:`SEMModeCheck`).
 
         Returns:
             ``True`` if the activity can proceed; ``False`` if the
             workflow should abort.
         """
-        checks = activity_class.pre_start_checks()
+        checks = [*activity_class.pre_start_checks(), *extra_checks]
         if not checks:
             return True
 
         try:
-            snapshot = gather_snapshot(microscope)
+            snapshot = gather_snapshot(microscope, with_sem_mode=with_sem_mode)
             summary = run_pre_start_checks(checks, snapshot)
         except Exception:
             # gather_snapshot reads live hardware; a transient glitch
@@ -1554,6 +1562,12 @@ class WorkflowRunner(QObject):
             # ("Restoring PFIB...") may overwrite the bar between the
             # activity failing and the workflow finishing.
             self._last_exception_status = last_status
+        # An activity that finished with a reservation says so under
+        # "warning" in its summary; the first one joins the final
+        # status text, as the after-run warnings do.
+        warning = params.get("warning") if isinstance(params, dict) else ""
+        if warning and not self._after_run_warning:
+            self._after_run_warning = str(warning)
         self.activityStatusChanged.emit(activity_id, instance_id, result_str)
 
         # Emit the full per-activity record for SessionLog (and any

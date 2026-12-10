@@ -190,6 +190,10 @@ class IonBeamOps:
         logger.info("Ion beam: blank")
         self._sdb.beams.ion_beam.blank()
 
+    def unblank(self) -> None:
+        logger.info("Ion beam: unblank")
+        self._sdb.beams.ion_beam.unblank()
+
     # --- Scan rotation -----------------------------------------------------
 
     @property
@@ -333,6 +337,10 @@ class SimulatedIonBeamOps:
     def blank(self) -> None:
         logger.info("Simulated ion beam: blank")
         self._is_blanked = True
+
+    def unblank(self) -> None:
+        logger.info("Simulated ion beam: unblank")
+        self._is_blanked = False
 
     @property
     def scan_rotation_rad(self) -> float:

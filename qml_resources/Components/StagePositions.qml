@@ -113,7 +113,7 @@ GroupBox {
     }
 
     // The holder read for the Add / Update dialog, passed to the save
-    // so the holder is read once per click.
+    // as its fallback: the save reads the holder again on accept.
     property string _holderForSave: ""
 
     // True (and the dialog opened) when the selected holder cannot be

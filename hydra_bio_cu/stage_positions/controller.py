@@ -321,14 +321,30 @@ class StagePositionsController(QObject):
             return None
 
     def _holder_for_save(self, holder: Optional[str]) -> Optional[str]:
-        """The holder a save records: the one given, else read now.
+        """The holder a save records: the one selected now.
 
-        ``""`` (a pre-check that could not read it) and ``None`` both
-        mean "not recorded".
+        The holder is read again when the save is accepted, so the
+        coordinates and the holder belong to the same moment; the
+        holder may have been changed in Microscope Control while the
+        dialog was open. ``holder`` (the pre-check's reading) is used
+        only when this read fails. ``None`` means "not recorded".
         """
-        if holder is None:
-            return self._read_holder()
-        return str(holder) or None
+        prechecked = str(holder) if holder else None
+        current = self._read_holder()
+        if current is None:
+            if prechecked is not None:
+                logger.warning(
+                    "Stage positions: holder could not be read on accept; "
+                    "recording %r, read when the dialog opened", prechecked,
+                )
+            return prechecked
+        if prechecked is not None and current != prechecked:
+            logger.info(
+                "Stage positions: holder changed from %r to %r while the "
+                "dialog was open; recording %r",
+                prechecked, current, current,
+            )
+        return current
 
     def _refuse_unsupported(self, holder: Optional[str]) -> bool:
         """Emit :attr:`holderNotSupported` and return True for a bad holder.
@@ -352,10 +368,11 @@ class StagePositionsController(QObject):
         QML calls this before opening the Add Position name dialog or
         the Update Position confirmation, so the operator sees "Holder
         Not Supported" first, and passes the holder it returns to the
-        save so it is not read again. Returns ``{"ok": bool, "holder":
+        save, which reads the holder again on accept and falls back to
+        this one when that read fails. Returns ``{"ok": bool, "holder":
         str}``: ``ok`` is False for an unsupported holder (named in
         ``holder``); ``holder`` is "" when it could not be read, and
-        the save then records no holder.
+        the save then records no holder unless its own read succeeds.
         """
         holder = self._read_holder()
         if holder is not None and not is_supported_holder(holder):
@@ -371,9 +388,10 @@ class StagePositionsController(QObject):
     ) -> bool:
         """Add the current stage position and holder as a new saved row.
 
-        ``holder`` is the holder :meth:`holder_check` read a moment ago
-        ("" when it could not be read); without it the holder is read
-        here.
+        ``holder`` is the holder :meth:`holder_check` read when the
+        dialog opened ("" when it could not be read). The holder is
+        read again here and that reading is recorded; ``holder`` is
+        the fallback when the read fails.
         """
         name = name.strip()
         if not name:
@@ -452,8 +470,10 @@ class StagePositionsController(QObject):
             return False
 
         # The holder always follows the new coordinates: they were
-        # captured under it. A failed read clears it rather than keep a
-        # holder the coordinates may not have been captured under.
+        # captured under it. When neither the read here nor the one
+        # before the dialog gave a holder, the row's holder is cleared
+        # rather than kept: the coordinates may not have been captured
+        # under it.
         ok = self._model.update_coordinates(
             index,
             x=getattr(pos, "x", 0.0),

@@ -6,10 +6,11 @@ Cryo Prep workflows. Sequence:
 1. Resolve the GIS port (looked up by name from settings).
 2. With a Scan During Deposition, set up the scanning beam before
    anything moves: select the scan quad (SEM quad 1, FIB quad 2),
-   stop any scan there and confirm it is idle, turn the beam on if it
-   is off, switch the SEM to mode 1 if needed, and set the species
-   (FIB), voltage and current, each read back and logged. A failure
-   here ends the activity before the stage moves.
+   stop any scan there and confirm it is idle, show the beam in the
+   quad (confirming idle again after a device change), turn the beam
+   on if it is off, switch the SEM to mode 1 if needed, and set the
+   species (FIB), voltage and current, each read back and logged. A
+   failure here ends the activity before the stage moves.
 3. Select the xT holder the position needs (``required_holder``: the
    holder the position was saved with, else the Start holder), verified
    by readback — Microscope Control refuses moves to positions outside
@@ -28,7 +29,8 @@ Cryo Prep workflows. Sequence:
 7. Open the valve.
 8. Per-second interruptible deposition loop. With a scan, the scan
    starts one scan delay after the valve opens and stops one scan
-   delay before it closes. With auto contrast and brightness ticked,
+   delay before it closes. Once the quad reads acquiring, a beam that
+   reads blanked is unblanked. With auto contrast and brightness ticked,
    xT's routine runs on the scan quad as soon as the scan starts; it
    blocks for a few seconds, which count as scan time (the loop
    credits them so the valve-open time stays the duration).
@@ -42,13 +44,22 @@ outer block owns the needle (insert/retract), the middle block owns
 the valve (open/close), the inner block owns the scan (start/stop).
 Stop checks happen at every safe point; the retract itself is never
 skipped. Timed waits use ``stop_event.wait(1)`` so a Stop press is
-honoured at once.
+honoured at once. A valve close or needle retract that raises fails
+the activity, whatever the deposition's own result, so the workflow
+does not go on with the valve open or the needle in.
 
 Stopping the scan selects the scan quad again, aborts the acquisition
 and reads the imaging state until it is idle. If it is still
 acquiring after ``defaults.SCAN_STOP_TIMEOUT_S`` the beam is blanked,
 the valve still closes and the needle retracts, and the activity
 fails ("scan did not stop, beam blanked"), which halts the workflow.
+
+A scan that may have delivered no dose does not end the deposition:
+when the quad does not read acquiring within
+``defaults.SCAN_START_TIMEOUT_S`` of the start, or the beam still
+reads blanked after the unblank, the activity completes with a
+warning as its last status and under ``warning`` in its summary,
+which the workflow adds to its final status.
 
 The activity receives target coordinates already resolved to a
 :class:`StageTarget`, plus the position name for status messages;
@@ -111,6 +122,11 @@ logger = logging.getLogger(__name__)
 
 #: Status after a scan that would not stop (the beam was blanked).
 SCAN_DID_NOT_STOP_STATUS = f"scan did not stop, beam blanked {SEE_LOG}"
+
+#: Warnings for a scan that may have delivered no dose; ``{beam}`` is
+#: the beam label. The deposition itself goes on.
+SCAN_BEAM_BLANKED_WARNING = "{beam} beam blanked, no scan " + SEE_LOG
+SCAN_NOT_CONFIRMED_WARNING = "{beam} scan did not start " + SEE_LOG
 
 
 @dataclass(frozen=True)
@@ -273,6 +289,13 @@ class GISDepositionService(ActivityService):
         self._scan_window_s: Optional[int] = None
         self._hfw_limits_before: Optional[Tuple[float, float]] = None
         self._scan_stop_failed = False
+        # A failure reported while the valve or needle still had to be
+        # put back: (status, detail), repeated once the cleanup is done.
+        self._failure_status: Optional[Tuple[str, str]] = None
+        # Set when the valve close or the needle retract raised.
+        self._cleanup_failed = False
+        # A scan that may have delivered no dose: (warning, detail).
+        self._scan_warning: Optional[Tuple[str, str]] = None
         # Override the class default with this instance's id. Read by
         # the workflow runner for per-instance status routing.
         self.instance_id = str(instance_id)
@@ -434,11 +457,11 @@ class GISDepositionService(ActivityService):
             try:
                 on_status(f"Retracting {self._gis_port_name} GIS needle...")
                 port.retract()
-            except Exception:
-                logger.exception(
-                    "%s: GIS retract failed in cleanup; original "
-                    "operation may have already failed",
-                    log_prefix,
+            except Exception as exc:
+                self._cleanup_failed = True
+                self._report_failure_before_cleanup(
+                    on_status, log_prefix, status_prefix,
+                    "retracting GIS needle", exc,
                 )
 
         if self._scan_stop_failed:
@@ -452,7 +475,37 @@ class GISDepositionService(ActivityService):
                 "after the stop; the beam was blanked.",
             )
             return ActivityResult.EXCEPTION
+        if self._failure_status is not None:
+            # Repeated so the reason outlasts the cleanup messages.
+            on_status(*self._failure_status)
+        if self._cleanup_failed:
+            return ActivityResult.EXCEPTION
+        if (result is ActivityResult.COMPLETE
+                and self._scan_warning is not None):
+            warning, detail = self._scan_warning
+            on_status(f"{status_prefix}: {warning}", detail)
         return result
+
+    def _report_failure_before_cleanup(
+        self,
+        on_status: StatusCallback,
+        log_prefix: str,
+        status_prefix: str,
+        phase: str,
+        exc: BaseException,
+    ) -> None:
+        """Report a failure in, or followed by, the valve and needle cleanup.
+
+        The cleanup reports its own steps, so the failure status is
+        kept and ``run`` repeats it as the activity's last status.
+        """
+        def _remember(text: str, detail: str = "") -> None:
+            self._failure_status = (text, detail)
+            on_status(text, detail)
+
+        report_activity_exception(
+            _remember, log_prefix, status_prefix, phase, exc,
+        )
 
     @staticmethod
     def _stopped_short(
@@ -490,11 +543,15 @@ class GISDepositionService(ActivityService):
         label = scan.beam_label
         on_status(f"Setting up {label} scan...")
 
-        # Select the scan quad, show the beam in it, and make sure
-        # nothing is scanning there.
+        # Select the scan quad, make sure nothing is scanning there,
+        # then show the beam in it: a quad's device is only changed
+        # while the quad is idle. The state read before the change
+        # belongs to the device shown then, so it is read again after.
         try:
-            self._select_scan_quad()
+            self._imaging.active_view = scan.quad
             self._confirm_quad_idle()
+            if self._show_scan_beam():
+                self._confirm_quad_idle()
         except Exception as exc:
             report_activity_exception(
                 on_status, log_prefix, status_prefix, "scan quad", exc,
@@ -543,17 +600,21 @@ class GISDepositionService(ActivityService):
         )
         return None
 
-    def _select_scan_quad(self) -> None:
-        """Make the scan quad active and show the scanning beam in it."""
+    def _show_scan_beam(self) -> bool:
+        """Show the scanning beam in the active (scan) quad.
+
+        Returns True when the quad's device was changed.
+        """
         scan = self._scan
-        self._imaging.active_view = scan.quad
         device = self._imaging.active_device
-        if device != scan.device:
-            logger.info(
-                "Quad %d shows %r; switching it to %r for the scan",
-                scan.quad, device, scan.device,
-            )
-            self._imaging.active_device = scan.device
+        if device == scan.device:
+            return False
+        logger.info(
+            "Quad %d shows %r; switching it to %r for the scan",
+            scan.quad, device, scan.device,
+        )
+        self._imaging.active_device = scan.device
+        return True
 
     def _confirm_quad_idle(self) -> None:
         """Stop any scan in the active quad and confirm it is idle."""
@@ -571,9 +632,13 @@ class GISDepositionService(ActivityService):
 
     def _wait_until_idle(self) -> bool:
         """Poll the active quad's state until idle, within the stop timeout."""
-        deadline = time.monotonic() + defaults.SCAN_STOP_TIMEOUT_S
+        return self._wait_for_state(STATE_IDLE, defaults.SCAN_STOP_TIMEOUT_S)
+
+    def _wait_for_state(self, state: str, timeout_s: float) -> bool:
+        """Poll the active quad until it reads ``state``; False on timeout."""
+        deadline = time.monotonic() + timeout_s
         while True:
-            if self._imaging.state == STATE_IDLE:
+            if self._imaging.state == state:
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -680,11 +745,81 @@ class GISDepositionService(ActivityService):
     # --- Scan During Deposition: start / stop -------------------------------
 
     def _start_scan(self) -> None:
-        """Select the scan quad and start live imaging there."""
+        """Select the scan quad, start live imaging and check the beam."""
         self._imaging.active_view = self._scan.quad
         self._imaging.start_acquisition()
+        scan = self._scan
+        logger.info("%s scan started in quad %d", scan.beam_label, scan.quad)
+        if not self._wait_for_state(
+            STATE_ACQUIRING, defaults.SCAN_START_TIMEOUT_S,
+        ):
+            # The blanker is left alone: a quad that is not acquiring
+            # may read blanked without the blanker being in.
+            logger.warning(
+                "%s scan in quad %d did not read acquiring within %.0f s "
+                "of the start; the deposition goes on",
+                scan.beam_label, scan.quad, defaults.SCAN_START_TIMEOUT_S,
+            )
+            self._scan_readback["scan_start_unconfirmed"] = True
+            self._scan_warning = (
+                SCAN_NOT_CONFIRMED_WARNING.format(beam=scan.beam_label),
+                f"Quad {scan.quad} did not read acquiring within "
+                f"{defaults.SCAN_START_TIMEOUT_S:.0f} s of the scan start; "
+                "the deposition went on.",
+            )
+            return
+        self._unblank_if_blanked()
+
+    def _unblank_if_blanked(self) -> None:
+        """Unblank the scanning beam when it reads blanked mid-scan.
+
+        A scan that would not stop leaves its beam blanked (see
+        :meth:`_stop_scan`); a later scan under that blanker would
+        deliver no dose. Checked once the quad reads acquiring, when a
+        blanked reading can only mean the blanker is in. The scan goes
+        on either way: a failed read is logged, and a beam that stays
+        blanked is recorded as the activity's warning.
+        """
+        label = self._scan.beam_label
+        try:
+            blanked = self._scan_beam.is_blanked
+        except Exception:
+            logger.warning(
+                "%s is_blanked could not be read; the scan goes on",
+                label, exc_info=True,
+            )
+            return
         logger.info(
-            "%s scan started in quad %d", self._scan.beam_label, self._scan.quad,
+            "%s is_blanked reads %r with the scan running", label, blanked,
+        )
+        if not blanked:
+            return
+        self._scan_readback["beam_was_blanked"] = True
+        detail = (
+            f"The {label} beam stayed blanked after an unblank; the "
+            "deposition went on without the scan."
+        )
+        try:
+            self._scan_beam.unblank()
+            still_blanked = self._scan_beam.is_blanked
+        except Exception as exc:
+            logger.warning(
+                "%s beam could not be unblanked", label, exc_info=True,
+            )
+            still_blanked = True
+            detail = f"{detail} {exception_detail(exc)}"
+        if not still_blanked:
+            logger.warning(
+                "%s beam was blanked when the scan started; unblanked", label,
+            )
+            return
+        logger.warning(
+            "%s beam still reads blanked after the unblank; the deposition "
+            "goes on without the scan", label,
+        )
+        self._scan_readback["beam_still_blanked"] = True
+        self._scan_warning = (
+            SCAN_BEAM_BLANKED_WARNING.format(beam=label), detail,
         )
 
     def _auto_contrast_brightness(
@@ -775,7 +910,7 @@ class GISDepositionService(ActivityService):
         try:
             port.open()
         except Exception as exc:
-            report_activity_exception(
+            self._report_failure_before_cleanup(
                 on_status, log_prefix, status_prefix, "opening valve", exc,
             )
             return ActivityResult.EXCEPTION
@@ -788,10 +923,14 @@ class GISDepositionService(ActivityService):
             try:
                 on_status(f"Closing {self._gis_port_name} valve...")
                 port.close()
-            except Exception:
-                logger.exception(
-                    "%s: GIS valve close failed in cleanup", log_prefix,
+            except Exception as exc:
+                self._cleanup_failed = True
+                self._report_failure_before_cleanup(
+                    on_status, log_prefix, status_prefix,
+                    "closing valve", exc,
                 )
+        if self._cleanup_failed:
+            return ActivityResult.EXCEPTION
         if result is not ActivityResult.COMPLETE:
             return result
 
@@ -873,7 +1012,7 @@ class GISDepositionService(ActivityService):
                         try:
                             self._start_scan()
                         except Exception as exc:
-                            report_activity_exception(
+                            self._report_failure_before_cleanup(
                                 on_status, log_prefix, status_prefix,
                                 "starting scan", exc,
                             )
@@ -947,7 +1086,8 @@ class GISDepositionService(ActivityService):
         the scan ran with, ``scan_readback`` what the beam read back
         during the run, and ``scan_time_actual_s`` how long the scan
         ran once it started (the auto contrast and brightness
-        included), beside the nominal ``scan_time_s``. The runner
+        included), beside the nominal ``scan_time_s``. ``warning`` is
+        present when the scan may have delivered no dose. The runner
         captures the summary again when the activity finishes.
         """
         summary: Dict[str, Any] = {
@@ -978,4 +1118,6 @@ class GISDepositionService(ActivityService):
             })
             if self._scan_window_s is not None:
                 summary["scan_time_actual_s"] = self._scan_window_s
+            if self._scan_warning is not None:
+                summary["warning"] = self._scan_warning[0]
         return summary

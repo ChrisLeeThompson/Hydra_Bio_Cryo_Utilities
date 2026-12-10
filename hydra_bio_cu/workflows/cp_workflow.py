@@ -623,14 +623,18 @@ class CPWorkflow(WorkflowRunner):
         none contributes nothing: it is reached under the Start holder),
         ``defaults.SPUTTER_COAT_HOLDER`` for each enabled Sputter Coat,
         and ``defaults.HOME_STAGE_HOLDER`` (instance id None, no row)
-        when Home Stage is enabled. The message is what the activity's
-        row shows when Microscope Control does not list the holder.
+        when Home Stage is enabled. An empty default means the activity
+        keeps the selected holder and contributes nothing. The message
+        is what the activity's row shows when Microscope Control does
+        not list the holder.
         """
         entries: List[Tuple[Optional[str], str, str, str]] = []
         for record in self._cryo_activities.model.all_records():
             if record.instance_id not in self._enabled_instance_ids:
                 continue
             if isinstance(record, SputterCoatRecord):
+                if not defaults.SPUTTER_COAT_HOLDER:
+                    continue
                 entries.append((
                     record.instance_id, defaults.SPUTTER_COAT_HOLDER,
                     "Sputter Coat",
@@ -650,7 +654,7 @@ class CPWorkflow(WorkflowRunner):
                         "Microscope Control does not list. Choose another "
                         "position or update this one.",
                     ))
-        if self._home_stage_enabled:
+        if self._home_stage_enabled and defaults.HOME_STAGE_HOLDER:
             entries.append((None, defaults.HOME_STAGE_HOLDER, "Home Stage", ""))
         return entries
 
@@ -733,15 +737,16 @@ class CPWorkflow(WorkflowRunner):
         Unknown record types are silently skipped (also mirroring
         the fetch behavior).
 
-        Two checks belong to the workflow, not to an activity class, so
-        the mid-run re-check never evaluates them:
+        Two checks belong to the workflow, not to an activity class:
         :class:`HolderPositionsCheck` when any enabled GIS Deposition
         position was saved with a holder that asks first
         (``HOLDERS_TO_CONFIRM``) — ASK_CONFIRM listing them, with the
         Start holder read by :meth:`_validate_holders` (the selected
-        holder changes during a run by design); and
-        :class:`SEMModeCheck` when any enabled GIS Deposition scans
-        with the SEM — ASK_CONFIRM when the SEM is not in mode 1.
+        holder changes during a run by design), which the mid-run
+        re-check never evaluates; and :class:`SEMModeCheck` when any
+        enabled GIS Deposition scans with the SEM — ASK_CONFIRM when
+        the SEM is not in mode 1, evaluated again before each SEM scan
+        (see :meth:`_next_pending_activity`).
         """
         checks: List[PreStartCheck] = []
         for record in self._cryo_activities.model.all_records():
@@ -869,7 +874,9 @@ class CPWorkflow(WorkflowRunner):
 
         # The SEM is captured only when a scan will change it (an
         # enabled GIS Deposition scanning with the SEM) and the setting
-        # is on; a run that never touches the SEM leaves it alone.
+        # is on; a run that never touches the SEM leaves it alone. A
+        # scan enabled later in the run is covered by
+        # _capture_before_scan.
         sem_scan = any(
             r.scan_beam == defaults.SCAN_BEAM_SEM for r in self._scan_records()
         )
@@ -966,9 +973,16 @@ class CPWorkflow(WorkflowRunner):
             # whose type was pre-confirmed at workflow Start proceed
             # silently; everything else aborts. Helper emits its own
             # diagnostics (preStartCheckRefused + status breadcrumb)
-            # and records the abort reason — no message here.
+            # and records the abort reason — no message here. An SEM
+            # scan adds the SEM mode check, which no activity class
+            # declares.
+            scans = (isinstance(record, GISDepositionRecord)
+                     and record.scan_enabled)
+            sem_scan = scans and record.scan_beam == defaults.SCAN_BEAM_SEM
             if not self._mid_run_pre_start_check_passes(
                 activity_class, self._microscope,
+                extra_checks=[SEMModeCheck()] if sem_scan else [],
+                with_sem_mode=sem_scan,
             ):
                 return self._abort_fetch()
 
@@ -982,6 +996,8 @@ class CPWorkflow(WorkflowRunner):
             resolved = self._stage_positions.get_record_by_id(
                 record.position_id
             )
+            if scans:
+                self._capture_before_scan(record)
             return self._build_gis_deposition(record, resolved)
 
         # Home Stage is always last, opt-in. Mid-run pre-start
@@ -1029,33 +1045,10 @@ class CPWorkflow(WorkflowRunner):
                 )
 
         if self._sem_recorder is not None:
-            on_status("Capturing SEM conditions...")
-            try:
-                self._sem_snapshot = self._sem_recorder.capture()
-            except Exception:
-                logger.exception(
-                    "CPWorkflow: SEM capture failed; proceeding without restore"
-                )
-                self._sem_snapshot = None
-                if not self._after_run_warning:
-                    self._after_run_warning = (
-                        f"SEM capture failed — not restored {SEE_LOG}"
-                    )
+            self._capture_sem(on_status)
 
         if self._scan_recorder is not None:
-            on_status("Capturing quads and scan settings...")
-            try:
-                self._scan_snapshot = self._scan_recorder.capture()
-            except Exception:
-                logger.exception(
-                    "CPWorkflow: scan settings capture failed; proceeding "
-                    "without restore"
-                )
-                self._scan_snapshot = None
-                if not self._after_run_warning:
-                    self._after_run_warning = (
-                        f"scan settings capture failed — not restored {SEE_LOG}"
-                    )
+            self._capture_scan(on_status)
 
         if self._stage_recorder is not None:
             on_status("Capturing stage position...")
@@ -1070,6 +1063,65 @@ class CPWorkflow(WorkflowRunner):
                 # wins) so the skipped restore isn't silent.
                 if not self._after_run_warning:
                     self._after_run_warning = STAGE_CAPTURE_FAILED_WARNING
+
+    def _capture_sem(self, on_status: StatusCallback) -> None:
+        """Capture the SEM voltage and current; a failure is a warning."""
+        on_status("Capturing SEM conditions...")
+        try:
+            self._sem_snapshot = self._sem_recorder.capture()
+        except Exception:
+            logger.exception(
+                "CPWorkflow: SEM capture failed; proceeding without restore"
+            )
+            self._sem_snapshot = None
+            if not self._after_run_warning:
+                self._after_run_warning = (
+                    f"SEM capture failed — not restored {SEE_LOG}"
+                )
+
+    def _capture_scan(self, on_status: StatusCallback) -> None:
+        """Capture the quads and scan settings; a failure is a warning."""
+        on_status("Capturing quads and scan settings...")
+        try:
+            self._scan_snapshot = self._scan_recorder.capture()
+        except Exception:
+            logger.exception(
+                "CPWorkflow: scan settings capture failed; proceeding "
+                "without restore"
+            )
+            self._scan_snapshot = None
+            if not self._after_run_warning:
+                self._after_run_warning = (
+                    f"scan settings capture failed — not restored {SEE_LOG}"
+                )
+
+    def _capture_before_scan(self, record: GISDepositionRecord) -> None:
+        """Capture what a scan changes, when Start did not.
+
+        Start sets up the SEM and scan recorders for the scans enabled
+        then. A scan ticked or switched on during the run is covered
+        here, right before its activity is built, so the end-of-run
+        restores still run. Called from the fetch hook (the worker is
+        blocked on it); captures made at Start are kept.
+        """
+        if self._scan_recorder is None:
+            self._scan_recorder = ScanConditionsRecorder(
+                self._microscope.imaging,
+                self._microscope.electron_beam,
+                self._microscope.ion_beam,
+            )
+            logger.info("CPWorkflow: a GIS Deposition enabled after Start "
+                        "scans; quads and scan settings will be restored")
+            self._capture_scan(self._emit_status)
+        if (record.scan_beam == defaults.SCAN_BEAM_SEM
+                and self._sem_recorder is None
+                and self._settings_snapshot.restore_sem_voltage_current):
+            self._sem_recorder = SEMConditionsRecorder(
+                self._microscope.electron_beam
+            )
+            logger.info("CPWorkflow: an SEM scan enabled after Start; SEM "
+                        "voltage/current restore enabled")
+            self._capture_sem(self._emit_status)
 
     def _after_run(self, on_status: StatusCallback, completed: bool) -> None:
         """Restore captured state after the activity loop exits.

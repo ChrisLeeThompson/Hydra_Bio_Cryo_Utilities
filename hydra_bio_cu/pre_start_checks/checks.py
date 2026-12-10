@@ -208,8 +208,9 @@ class SEMModeCheck(PreStartCheck):
     another mode at Start the operator confirms; an unreadable mode
     (``""``) passes. Added by the
     Cryo Prep workflow when an enabled GIS Deposition scans with the
-    SEM; not declared by the activity class, so the mid-run re-check
-    never evaluates it.
+    SEM, at Start and again before each SEM scan runs; not declared by
+    the activity class. Mid-run there is no dialog: a mode switch that
+    was not confirmed at Start ends the run.
     """
 
     def evaluate(self, snapshot: HardwareSnapshot) -> PreStartCheckResult:

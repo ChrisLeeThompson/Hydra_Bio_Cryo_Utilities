@@ -1,6 +1,7 @@
 """Records and restores the SEM's high voltage and beam current.
 
-Captured at Start by the Cryo Prep workflow when the "Restore SEM
+Captured at Start by the Cryo Prep workflow (or before the first SEM
+scan, when that scan was enabled during the run) when the "Restore SEM
 Voltage and Current" setting is on, and restored when the run ends on
 every exit path (ADR 0005): a run stopped mid-scan would otherwise
 leave the SEM at the deposition current. Changing the voltage or the

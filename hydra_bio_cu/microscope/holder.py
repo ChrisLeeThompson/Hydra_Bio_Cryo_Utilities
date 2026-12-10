@@ -155,11 +155,14 @@ def reach_holder(
 ) -> bool:
     """Select holder ``name``, tilting the stage flat first when it changes.
 
-    The sequence every holder change in the app uses: a holder is only
-    ever switched while the stage is at 0° tilt, whatever the Zero Tilt
-    Before Stage Moves setting says, because Microscope Control may
-    refuse the switch at a tilt the new holder does not permit, or
-    accept it with the stage outside the new holder's limits. Returns
+    The sequence the activities, Move To and the end-of-run stage
+    return use: the holder is switched while the stage is at 0° tilt,
+    whatever the Zero Tilt Before Stage Moves setting says, because
+    Microscope Control may refuse the switch at a tilt the new holder
+    does not permit, or accept it with the stage outside the new
+    holder's limits. The one exception is the end-of-run holder restore
+    when no stage return ran: it uses :func:`select_holder` where the
+    stage is, so that it moves nothing. Returns
     True when a switch was commanded (the stage is then flat), False
     when ``name`` was already selected (nothing moves, no status).
 

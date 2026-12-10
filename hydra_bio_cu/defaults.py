@@ -484,6 +484,12 @@ SCAN_SEM_MODE_1_NAMES: Tuple[str, ...] = ("FieldFree", "Standard")
 SCAN_STOP_TIMEOUT_S: float = 2.0
 SCAN_STOP_POLL_S: float = 0.2
 
+# Starting the scan: after start_acquisition() the imaging state is
+# polled (every SCAN_STOP_POLL_S) until it reads acquiring, and only
+# then is the beam's blanker read. If it does not read acquiring
+# within SCAN_START_TIMEOUT_S the deposition goes on with a warning.
+SCAN_START_TIMEOUT_S: float = 2.0
+
 
 # --- Chamber recovery bounds (shared) ---
 # Both sputter and GIS deposition use the same recovery range.
