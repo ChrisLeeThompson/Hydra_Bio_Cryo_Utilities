@@ -423,10 +423,9 @@ SCAN_RESOLUTIONS: List[Dict[str, Any]] = [
 SCAN_RESOLUTION_VALUES: List[str] = [r["value"] for r in SCAN_RESOLUTIONS]
 
 # Horizontal field width limits for the spin boxes (metres): 95% of
-# xT's maximum for each beam (SEM mode 1: 2.79 mm on the Hydra, read
-# 2026-11-01; FIB at 12 kV: 2.0 mm). At run time the activity reads the
-# limits back and caps the value at SCAN_HFW_CAP_FRACTION of the
-# reported maximum.
+# xT's maximum for each beam (SEM mode 1: 2.79 mm on the Hydra; FIB at
+# 12 kV: 2.0 mm). At run time the activity reads the limits back and
+# caps the value at SCAN_HFW_CAP_FRACTION of the reported maximum.
 SCAN_HFW_MIN_M: float = 1e-6
 SCAN_SEM_HFW_MAX_M: float = 2650e-6
 SCAN_FIB_HFW_MAX_M: float = 1900e-6
