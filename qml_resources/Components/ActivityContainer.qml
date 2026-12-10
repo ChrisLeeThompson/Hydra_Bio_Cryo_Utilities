@@ -23,6 +23,10 @@ Rectangle {
     property string title: ""
     property string titleToolTip: ""
     property string parameterSummary: ""
+    // Optional second part of the summary. When set, parameterSummary
+    // elides first and the tail only once that is down to its minimum
+    // width, so a long name cannot push the values after it out of view.
+    property string parameterSummaryTail: ""
 
     // --- State ---
     property string activityState: "idle"      // idle | running | complete | exception
@@ -84,6 +88,7 @@ Rectangle {
     // the header space for the body.
     readonly property bool _headerVisible: title !== ""
                                            || parameterSummary !== ""
+                                           || parameterSummaryTail !== ""
                                            || collapsible
                                            || statusIconVisible
                                            || switchVisible
@@ -115,6 +120,73 @@ Rectangle {
     }
 
     implicitHeight: fullColumn.implicitHeight + AppConfig.activityContainerPadding * 2
+
+    // ------------------------------------------------------------------
+    // Parameter summary row
+    // ------------------------------------------------------------------
+    //
+    // A lead label followed by an optional tail label. Without a tail
+    // the lead fills the row and elides. With a tail, the lead elides
+    // first, down to a minimum width; only then does the tail elide.
+    // Hovering a cut summary shows its full text; toolTipWanted lets
+    // the header hold back the title's tooltip meanwhile, since the
+    // two share one tooltip.
+    component SummaryRow: Item {
+
+        id: summaryRow
+
+        property string lead: ""
+        property string tail: ""
+
+        readonly property bool hasTail: tail !== ""
+        readonly property bool toolTipWanted:
+            summaryHover.hovered
+            && (leadLabel.truncated || (hasTail && tailLabel.truncated))
+
+        implicitWidth: leadLabel.implicitWidth
+                       + (hasTail ? tailLabel.implicitWidth : 0)
+        implicitHeight: Math.max(leadLabel.implicitHeight,
+                                 tailLabel.implicitHeight)
+
+        ToolTip.text: summaryRow.lead + summaryRow.tail
+        ToolTip.visible: summaryRow.toolTipWanted
+        ToolTip.delay: AppConfig.toolTipDelayMs
+        ToolTip.timeout: AppConfig.toolTipTimeoutMs
+
+        HoverHandler { id: summaryHover }
+
+        Label {
+            id: leadLabel
+            objectName: "summaryLeadLabel"
+            anchors.verticalCenter: parent.verticalCenter
+            width: summaryRow.hasTail
+                   ? Math.max(
+                         Math.min(implicitWidth,
+                                  AppConfig.activitySummaryLeadMinWidth),
+                         Math.min(implicitWidth,
+                                  summaryRow.width - tailLabel.implicitWidth))
+                   : summaryRow.width
+            text: summaryRow.lead
+            font.pixelSize: AppConfig.activityParameterSummaryFontSize
+            color: AppConfig.activityParameterSummaryColor
+            elide: Label.ElideRight
+        }
+
+        Label {
+            id: tailLabel
+            objectName: "summaryTailLabel"
+            visible: summaryRow.hasTail
+            anchors.verticalCenter: parent.verticalCenter
+            // Start where the lead's text ends, so an elided lead
+            // leaves no gap before the tail.
+            x: Math.min(leadLabel.width, Math.ceil(leadLabel.contentWidth))
+            width: Math.max(0, summaryRow.width - x)
+            text: summaryRow.tail
+            font.pixelSize: AppConfig.activityParameterSummaryFontSize
+            color: AppConfig.activityParameterSummaryColor
+            elide: Label.ElideRight
+        }
+    }
 
     // ------------------------------------------------------------------
     // Drag handle (full-height vertical bar, left edge)
@@ -391,24 +463,18 @@ Rectangle {
                                 ToolTip.text: root.titleToolTip
                                 ToolTip.visible: root.titleToolTip !== ""
                                                  && expandHover.hovered
+                                                 && !inlineSummary.toolTipWanted
                                 ToolTip.delay: AppConfig.toolTipDelayMs
                                 ToolTip.timeout: AppConfig.toolTipTimeoutMs
                             }
 
-                            Label {
-                                id: inlineSummaryLabel
+                            SummaryRow {
+                                id: inlineSummary
                                 Layout.alignment: Qt.AlignVCenter
                                 Layout.fillWidth: true
-                                text: "  " + root.parameterSummary
-                                font.pixelSize: AppConfig.activityParameterSummaryFontSize
-                                color: AppConfig.activityParameterSummaryColor
-                                elide: Label.ElideRight
-
-                                ToolTip.text: root.parameterSummary
-                                ToolTip.visible: expandHover.hovered
-                                                 && inlineSummaryLabel.truncated
-                                ToolTip.delay: AppConfig.toolTipDelayMs
-                                ToolTip.timeout: AppConfig.toolTipTimeoutMs
+                                Layout.leftMargin: AppConfig.activityIconTitleGap
+                                lead: root.parameterSummary
+                                tail: root.parameterSummaryTail
                             }
                         }
                     }
@@ -417,8 +483,8 @@ Rectangle {
                         id: stackedHeaderComponent
 
                         // Stacked layout: title row on top, summary
-                        // row below. Both labels fill the column's
-                        // width so each can elide independently.
+                        // row below. Both fill the column's width so
+                        // each can elide independently.
                         ColumnLayout {
                             spacing: AppConfig.activityStackHeaderColumnSpacing
 
@@ -432,23 +498,16 @@ Rectangle {
                                 ToolTip.text: root.titleToolTip
                                 ToolTip.visible: root.titleToolTip !== ""
                                                  && expandHover.hovered
+                                                 && !stackedSummary.toolTipWanted
                                 ToolTip.delay: AppConfig.toolTipDelayMs
                                 ToolTip.timeout: AppConfig.toolTipTimeoutMs
                             }
 
-                            Label {
-                                id: stackedSummaryLabel
+                            SummaryRow {
+                                id: stackedSummary
                                 Layout.fillWidth: true
-                                text: root.parameterSummary
-                                font.pixelSize: AppConfig.activityParameterSummaryFontSize
-                                color: AppConfig.activityParameterSummaryColor
-                                elide: Label.ElideRight
-
-                                ToolTip.text: root.parameterSummary
-                                ToolTip.visible: expandHover.hovered
-                                                 && stackedSummaryLabel.truncated
-                                ToolTip.delay: AppConfig.toolTipDelayMs
-                                ToolTip.timeout: AppConfig.toolTipTimeoutMs
+                                lead: root.parameterSummary
+                                tail: root.parameterSummaryTail
                             }
                         }
                     }

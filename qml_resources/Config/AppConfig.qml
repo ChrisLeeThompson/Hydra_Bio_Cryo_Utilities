@@ -110,6 +110,10 @@ QtObject {
     readonly property int activityStagePositionsListMargin: 10
     readonly property int activityStagePositionValueColumnWidth: 140
     readonly property int activityStackHeaderColumnSpacing: 2
+    // Narrowest a summary's leading part (e.g. a position name) gets
+    // before the part after it starts to elide: about five characters
+    // and the ellipsis.
+    readonly property int activitySummaryLeadMinWidth: 48
 
     // GIS Deposition — Scan During Deposition section: the divider
     // above the checkbox, and the small gaps before Resolution and

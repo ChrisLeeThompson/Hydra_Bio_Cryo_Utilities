@@ -558,12 +558,18 @@ Item {
                     parameterSummary: contentLoader.item
                                       ? contentLoader.item.parameterSummary
                                       : ""
+                    // Only GIS Deposition has a tail: its position
+                    // name elides before the duration and scan beam
+                    // settings do.
+                    parameterSummaryTail:
+                        (contentLoader.item
+                         && contentLoader.item.parameterSummaryTail) || ""
 
                     // Stack title above parameter summary. Cryo
                     // activities have parameters dense enough
-                    // (sputter: grid + species + current + duration
-                    // + recovery; gis: position + duration +
-                    // recovery) that the inline layout elides
+                    // (sputter: grid + species + current + duration;
+                    // gis: position + duration + scan beam settings)
+                    // that the inline layout elides
                     // aggressively at common page widths. The
                     // Stage Positions header and Home Stage footer
                     // keep the inline layout (default) since they

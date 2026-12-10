@@ -104,6 +104,12 @@ GroupBox {
 
     // --- Activity header summary ---
     //
+    // Two parts: the position name, which elides first when the header
+    // is short of room, and a tail that elides only after it: the
+    // duration and, while the scan is on, the beam and its settings, e.g.
+    // "Grid 1, 90s, SEM, 2 kV, 25 pA" or "Grid 1, 90s, FIB, Xenon,
+    // 0.12 µA".
+    //
     // The position name is derived from the current id by looking it
     // up in the positions model. If the id isn't found (e.g. the
     // position was deleted) the summary shows "—" so the user notices
@@ -126,9 +132,25 @@ GroupBox {
         return positionsModel.get(idx).name
     }
 
-    readonly property string parameterSummary:
-        (_positionName || "—") + ", " + duration + "s"
-        + (scanRowsEnabled ? (isSem ? ", SEM scan" : ", FIB scan") : "")
+    readonly property string parameterSummary: _positionName || "—"
+
+    readonly property string parameterSummaryTail:
+        ", " + duration + "s"
+        + (scanRowsEnabled ? ", " + _scanSummary : "")
+
+    // The beam and its settings as the combo boxes show them; "—"
+    // stands in for a stored value that matches no list entry.
+    readonly property string _scanSummary: {
+        const current = _currentIndex >= 0
+                        ? _currentList[_currentIndex].display : "—"
+        if (isSem) {
+            const voltage = _semVoltageIndex >= 0
+                ? MicroscopeBounds.scanSemVoltages[_semVoltageIndex].display + " kV"
+                : "—"
+            return "SEM, " + voltage + ", " + current
+        }
+        return "FIB, " + (_species ? _species.name : "—") + ", " + current
+    }
 
     // Holder info of the selected position ({holder, tag,
     // needsConfirmation}), or null when the id doesn't resolve. Anchored
@@ -166,6 +188,8 @@ GroupBox {
     // entry; sub-picoampere drift from JSON round-tripping is far
     // below it and the smallest list step is well above it.
     readonly property real _currentMatchToleranceA: 0.1e-12
+    // The SEM voltage list steps by 500 V or more.
+    readonly property real _semVoltageMatchToleranceV: 0.5
 
     function _indexByValue(list, value, tolerance) {
         if (!list) return -1
@@ -189,6 +213,13 @@ GroupBox {
         isSem ? MicroscopeBounds.scanSemCurrents
               : (_species ? _species.beamCurrents : [])
     readonly property real _currentA: isSem ? scanSemCurrentA : scanFibCurrentA
+    // List positions of the stored values (-1 when a value matches no
+    // entry), shared by the combo boxes and the header summary.
+    readonly property int _currentIndex:
+        _indexByValue(_currentList, _currentA, _currentMatchToleranceA)
+    readonly property int _semVoltageIndex:
+        _indexByValue(MicroscopeBounds.scanSemVoltages, scanSemVoltageV,
+                      _semVoltageMatchToleranceV)
     readonly property real _hfwM: isSem ? scanSemHfwM : scanFibHfwM
     readonly property int _hfwMaxUm:
         isSem ? MicroscopeBounds.scanSemHfwMaxUm : MicroscopeBounds.scanFibHfwMaxUm
@@ -455,10 +486,7 @@ GroupBox {
             enabled: root.scanRowsEnabled
             model: MicroscopeBounds.scanSemVoltages
             textRole: "display"
-            Binding on currentIndex {
-                value: root._indexByValue(MicroscopeBounds.scanSemVoltages,
-                                          root.scanSemVoltageV, 0.5)
-            }
+            Binding on currentIndex { value: root._semVoltageIndex }
             onActivated: {
                 if (root.instanceId && currentIndex >= 0) {
                     appController.cryoActivities.set_gis_scan_sem_voltage_v(
@@ -498,10 +526,7 @@ GroupBox {
             visible: root.scanRowsShown
             model: root._currentList
             textRole: "display"
-            Binding on currentIndex {
-                value: root._indexByValue(root._currentList, root._currentA,
-                                          root._currentMatchToleranceA)
-            }
+            Binding on currentIndex { value: root._currentIndex }
             onActivated: {
                 if (!root.instanceId || currentIndex < 0) return
                 const valueA = root._currentList[currentIndex].value
